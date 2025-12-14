@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>POS — Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+
+  {{-- Tailwind CDN (keep simple/minimalist) --}}
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: { brand: { 600: '#0B4DB3', 700: '#093F92' } },
+          boxShadow: {
+            soft: '0 6px 20px rgba(15, 23, 42, 0.06)',
+          },
+          borderRadius: {
+            xl2: '1.25rem',
+          }
+        }
+      }
+    }
+  </script>
+
+  {{-- Chart.js --}}
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+  <style>
+    /* Minimal scrollbar & card hover */
+    ::-webkit-scrollbar { height: 8px; width: 8px; }
+    ::-webkit-scrollbar-thumb { background: #e5e7eb; border-radius: 999px; }
+    .card { transition: transform .15s ease, box-shadow .15s ease;}
+    .card:hover { transform: translateY(-2px); box-shadow: 0 10px 28px rgba(15,23,42,0.08); }
+  </style>
+</head>
+<body class="bg-white text-slate-900 antialiased">
+  {{-- Sidebar (optional) --}}
+  @if (view()->exists('partials.sidebar'))
+    @include('partials.sidebar')
+  @endif
+
+  {{-- Page --}}
+  <div class="md:pl-64">
+    <header class="sticky top-0 z-20 border-b border-slate-100 bg-white/80 backdrop-blur">
+      <div class="mx-auto max-w-7xl px-4 py-4">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-3">
+            {{-- Mobile menu button --}}
+            <button type="button" class="md:hidden rounded p-2 border border-slate-200 text-slate-600"
+                    onclick="document.getElementById('sidebar')?.classList.remove('-translate-x-full')">
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 6h16M4 12h16M4 18h16"/>
+              </svg>
+            </button>
+            <div>
+              <h1 class="text-xl font-semibold tracking-tight">Dashboard</h1>
+              <p class="text-slate-500 text-sm">Minimal analytics overview</p>
+            </div>
+          </div>
+
+          {{-- Filter pill (non-routing) --}}
+          <form method="GET" class="hidden sm:flex items-center gap-2">
+            <input type="number" name="store_id" value="{{ $storeId ?? '' }}"
+                   placeholder="Store ID"
+                   class="w-28 rounded-lg border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-slate-300">
+            <select name="days" class="w-28 rounded-lg border border-slate-200 px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-slate-300">
+              @foreach ([7,14,30,60] as $d)
+                <option value="{{ $d }}" @selected(($days ?? 7)==$d)>{{ $d }} days</option>
+              @endforeach
+            </select>
+            <button class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white">Apply</button>
+          </form>
+        </div>
+      </div>
+    </header>
+
+    <main class="mx-auto max-w-7xl px-4 py-8">
+      {{-- KPIs --}}
+      <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="card rounded-2xl border border-slate-100 bg-white p-5 shadow-soft">
+          <p class="text-xs uppercase tracking-wide text-slate-500">Today Sales</p>
+          <p class="mt-2 text-3xl font-semibold leading-none">₱ {{ $todaySales ?? '0.00' }}</p>
+          <p class="mt-2 text-xs text-slate-400">Asia/Manila</p>
+        </div>
+
+        <div class="card rounded-2xl border border-slate-100 bg-white p-5 shadow-soft">
+          <p class="text-xs uppercase tracking-wide text-slate-500">This Month Sales</p>
+          <p class="mt-2 text-3xl font-semibold leading-none">₱ {{ $monthSales ?? '0.00' }}</p>
+          <p class="mt-2 text-xs text-slate-400">Gross (after discounts)</p>
+        </div>
+
+        <div class="card rounded-2xl border border-slate-100 bg-white p-5 shadow-soft">
+          <p class="text-xs uppercase tracking-wide text-slate-500">Orders Today</p>
+          <p class="mt-2 text-3xl font-semibold leading-none">{{ $ordersToday ?? 0 }}</p>
+          <p class="mt-2 text-xs text-slate-400">All statuses</p>
+        </div>
+
+        <div class="card rounded-2xl border border-slate-100 bg-white p-5 shadow-soft">
+          <p class="text-xs uppercase tracking-wide text-slate-500">Avg Order Value</p>
+          <p class="mt-2 text-3xl font-semibold leading-none">₱ {{ $aovThisMonth ?? '0.00' }}</p>
+          <p class="mt-2 text-xs text-slate-400">This month</p>
+        </div>
+      </section>
+
+      {{-- Main grid --}}
+      <section class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
+        {{-- Revenue by Seller Bar Chart --}}
+        <div class="lg:col-span-2 card rounded-2xl border border-slate-100 bg-white p-5 shadow-soft">
+          <div class="mb-4 flex items-center justify-between">
+            <h2 class="text-sm font-semibold">Revenue by Seller</h2>
+          </div>
+          <canvas id="sellerRevenueChart" height="96"></canvas>
+        </div>
+
+        {{-- Order Status Pie Chart --}}
+        <div class="card rounded-2xl border border-slate-100 bg-white p-5 shadow-soft">
+          <h2 class="mb-3 text-sm font-semibold">Order Status Distribution</h2>
+          <canvas id="orderStatusChart" height="200"></canvas>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    // Bar chart: Revenue by Seller
+    const sellerRevenueCtx = document.getElementById('sellerRevenueChart').getContext('2d');
+    const sellerRevenueChart = new Chart(sellerRevenueCtx, {
+        type: 'bar',
+        data: {
+            labels: @json($sellerLabels),
+            datasets: [{
+                label: 'Revenue',
+                data: @json($sellerRevenue),
+                backgroundColor: '#0B4DB3',
+                borderColor: '#093F92',
+                borderWidth: 1
+            }]
+        },
+        options: {
+            responsive: true,
+            scales: {
+                x: {
+                    title: { display: true, text: 'Seller' }
+                },
+                y: {
+                    title: { display: true, text: 'Revenue (₱)' },
+                    beginAtZero: true
+                }
+            }
+        }
+    });
+
+    // Pie chart: Order Status Distribution
+    const orderStatusCtx = document.getElementById('orderStatusChart').getContext('2d');
+    const orderStatusChart = new Chart(orderStatusCtx, {
+        type: 'pie',
+        data: {
+            labels: @json($orderStatusLabels),
+            datasets: [{
+                label: 'Order Status Distribution',
+                data: @json($orderStatusCounts),
+                backgroundColor: ['#0B4DB3', '#093F92', '#34D399', '#FBBF24', '#F87171', '#9CA3AF'],
+                borderWidth: 1
+            }]
+        },
+        options: {
+            responsive: true
+        }
+    });
+  </script>
+</body>
+</html>
