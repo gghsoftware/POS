@@ -15,7 +15,7 @@ class Order extends Model
 
     protected $fillable = [
         'order_no', 'order_date',
-        'customer_id', 'customer_name', 'customer_phone',
+        'customer_id', 'customer_name', 'customer_phone', 'customer_email',
         'seller_id', 'store_id', 'batch_id',
         'status', 'payment_status',
         'total_subtotal', 'total_tax', 'total_discount', 'total_grand',
@@ -31,13 +31,33 @@ class Order extends Model
         'payment_status'  => 'string',
     ];
 
-    // ----- Order status constants -----
+    // ----- Order status constants (include full list used by the UI) -----
     public const ST_PENDING   = 'pending';
     public const ST_CONFIRMED = 'confirmed';
     public const ST_SHIPPED   = 'shipped';
     public const ST_DELIVERED = 'delivered';
     public const ST_CANCELED  = 'cancelled';
     public const ST_REFUNDED  = 'refunded';
+
+    // The complete set of statuses (must match the blade select values)
+    public const STATUSES = [
+        'encoded',
+        'sent_invoice',
+        'for_purchase',
+        'purchased',
+        'cancelled',
+        'ordered',
+        'for_shipping_ph',
+        'for_shipping_intl',
+        'boxed',
+        'aircargo',
+        'sorted_ph',
+        'onhand_ph',
+        'express_fee',
+        'forfeited',
+        'shipped_ph',
+        'shipped_intl',
+    ];
 
     // ----- Payment status constants (stored on orders.payment_status) -----
     public const PAY_UNPAID             = 'unpaid';
@@ -60,17 +80,24 @@ class Order extends Model
         return $this->belongsTo(User::class, 'customer_id', 'user_id');
     }
 
+    // Return stored value if present, otherwise fallback to related customer's name
+    public function getCustomerNameAttribute($value)
+    {
+        if (!empty($value)) {
+            return $value;
+        }
 
-public function getCustomerNameAttribute()
-{
-    return $this->customer->full_name ?? 'Unknown Customer';  // Assuming 'customer' is the relationship
-}
+        return $this->customer->full_name ?? null;
+    }
 
-public function getCustomerPhoneAttribute()
-{
-    return $this->customer ? $this->customer->phone : 'N/A';  // Dynamically fetch customer phone number from 'users' table
-}
+    public function getCustomerPhoneAttribute($value)
+    {
+        if (!empty($value)) {
+            return $value;
+        }
 
+        return $this->customer->phone ?? null;
+    }
 
     public function seller()
     {
@@ -164,8 +191,6 @@ public function getCustomerPhoneAttribute()
         );
     }
 
-    
-
     // Payment helpers
     public function getPaidTotalAttribute(): float
     {
@@ -219,6 +244,4 @@ public function getCustomerPhoneAttribute()
             $this->save();
         }
     }
-
-
 }

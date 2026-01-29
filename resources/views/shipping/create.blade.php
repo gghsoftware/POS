@@ -13,8 +13,11 @@
                     <label for="order_id" class="text-gray-400">Select Order</label>
                     <select name="order_id" id="order_id" class="form-control bg-white text-black border-gray-300 focus:ring-gray-500" required>
                         <option value="">Select an order</option>
+
                         @foreach ($orders as $order)
-                            <option value="{{ $order->order_id }}">{{ $order->order_no }} - {{ $order->customer_name ?? 'N/A' }}</option>
+                            <option value="{{ $order->order_id }}">
+                                {{ $order->order_no }} - {{ $order->customer_display_name ?? $order->customer_name ?? 'N/A' }}
+                            </option>
                         @endforeach
                     </select>
                 </div>
@@ -46,7 +49,9 @@
 
                 <!-- Submit Button -->
                 <div class="mt-6 text-center">
-                    <button type="submit" class="text-white bg-black hover:bg-gray-800 font-semibold py-3 px-6 rounded-lg w-full transition duration-200">Create Shipping Order</button>
+                    <button type="submit" class="text-white bg-black hover:bg-gray-800 font-semibold py-3 px-6 rounded-lg w-full transition duration-200">
+                        Create Shipping Order
+                    </button>
                 </div>
             </div>
         </form>

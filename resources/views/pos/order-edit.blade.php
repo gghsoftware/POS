@@ -1,6 +1,23 @@
+{{-- resources/views/pos/order-edit.blade.php --}}
 @extends('layouts.app')
 
 @section('content')
+@php
+  // Backward/forward compatible keys:
+  // - Controller may provide: unit_fp, unit_price
+  // - Older view versions may expect: fp, price
+  $getFp = function(array $it){
+    if (array_key_exists('unit_fp', $it)) return (float)($it['unit_fp'] ?? 0);
+    if (array_key_exists('fp', $it)) return (float)($it['fp'] ?? 0);
+    return 0.0;
+  };
+  $getPrice = function(array $it){
+    if (array_key_exists('unit_price', $it)) return (float)($it['unit_price'] ?? 0);
+    if (array_key_exists('price', $it)) return (float)($it['price'] ?? 0);
+    return 0.0;
+  };
+@endphp
+
 <div class="mx-auto max-w-7xl px-4 md:px-6 space-y-8">
   {{-- Header --}}
   <div class="flex items-center justify-between">
@@ -56,8 +73,10 @@
             @endforeach
           </select>
           <div class="mt-2 text-xs text-gray-500">Leave blank and fill guest name below if needed.</div>
+
           <input type="text" name="customer_name" value="{{ old('customer_name', $order->customer_name) }}"
                  class="mt-2 w-full rounded-lg border-gray-300 text-sm px-3 py-2" placeholder="Guest name (optional)">
+
           <input type="text" name="customer_phone" value="{{ old('customer_phone', $order->customer_phone) }}"
                  class="mt-2 w-full rounded-lg border-gray-300 text-sm px-3 py-2" placeholder="Phone (optional)">
         </div>
@@ -73,7 +92,7 @@
         </div>
 
         <div>
-          <label class="text-sm font-medium text-gray-700">STORE</label>
+          <label class="text-sm font-medium text-gray-700">Store</label>
           <select name="store_id" class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mt-2">
             <option value="">— Select —</option>
             @foreach($stores as $id => $label)
@@ -111,7 +130,7 @@
         </div>
 
         <div>
-          <label class="text-sm font-medium text-gray-700">COMMENTS</label>
+          <label class="text-sm font-medium text-gray-700">Notes</label>
           <input type="text" name="notes" value="{{ old('notes', $order->notes) }}"
                  class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mt-2" placeholder="Notes">
         </div>
@@ -133,7 +152,7 @@
             <col class="w-28" />   {{-- FP --}}
             <col class="w-28" />   {{-- Price --}}
             <col class="w-28" />   {{-- Markup --}}
-            <col class="w-32" />   {{-- Page (optional) --}}
+            <col class="w-32" />   {{-- Page --}}
             <col class="w-28" />   {{-- Batch --}}
             <col class="w-12" />   {{-- X --}}
           </colgroup>
@@ -149,9 +168,15 @@
               <th class="px-3 py-2"></th>
             </tr>
           </thead>
+
           <tbody id="itemsTbody">
             @php $idx = 0; @endphp
-            @foreach($existingItems as $it)
+
+            @forelse($existingItems as $it)
+              @php
+                $fpVal = $getFp($it);
+                $priceVal = $getPrice($it);
+              @endphp
               <tr>
                 <td class="px-3 py-2">
                   <select name="items[{{ $idx }}][product_id]"
@@ -160,28 +185,86 @@
                     <option value="">— Select —</option>
                     @foreach($products as $p)
                       <option value="{{ $p->product_id }}"
-                              data-price="{{ $p->price ?? '' }}"
-                              data-fp="{{ $p->fp ?? '' }}"
+                              data-price="{{ is_null($p->price) ? '' : (float)$p->price }}"
+                              data-fp="{{ is_null($p->fp) ? '' : (float)$p->fp }}"
                               data-page="{{ $p->page ?? '' }}"
                               data-batch="{{ $p->batch_no ?? '' }}"
-                              @selected($it['product_id'] === (int)$p->product_id)>
+                              @selected((int)($it['product_id'] ?? 0) === (int)$p->product_id)>
+                        {{ $p->name }}
+                      </option>
+                    @endforeach
+                  </select>
+                </td>
+
+                <td class="px-3 py-2 text-right">
+                  <input type="number" min="1" step="1" name="items[{{ $idx }}][quantity]" value="{{ (float)($it['quantity'] ?? 1) }}"
+                         class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums"
+                         oninput="recalcTotals()">
+                </td>
+
+                <td class="px-3 py-2 text-right">
+                  <input type="number" step="0.01" name="items[{{ $idx }}][unit_fp]"
+                         value="{{ number_format($fpVal, 2, '.', '') }}"
+                         class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums"
+                         oninput="recalcTotals()">
+                </td>
+
+                <td class="px-3 py-2 text-right">
+                  <input type="number" step="0.01" name="items[{{ $idx }}][unit_price]"
+                         value="{{ number_format($priceVal, 2, '.', '') }}"
+                         class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums"
+                         oninput="recalcTotals()">
+                </td>
+
+                <td class="px-3 py-2 text-right">
+                  <span class="markupCell font-mono tabular-nums block">₱0.00</span>
+                </td>
+
+                <td class="px-3 py-2">
+                  <input type="text" name="items[{{ $idx }}][page]" value="{{ $it['page'] ?? '' }}"
+                         class="w-full rounded border-gray-300 px-2 py-1">
+                </td>
+
+                <td class="px-3 py-2">
+                  <input type="text" name="items[{{ $idx }}][batch_no]" value="{{ $it['batch_no'] ?? '' }}"
+                         class="w-full rounded border-gray-300 px-2 py-1">
+                </td>
+
+                <td class="px-3 py-2 text-center">
+                  <button type="button" class="text-red-600 text-lg leading-none"
+                          onclick="this.closest('tr').remove(); recalcTotals();">&times;</button>
+                </td>
+              </tr>
+              @php $idx++; @endphp
+            @empty
+              {{-- If no items, render one blank row --}}
+              <tr>
+                <td class="px-3 py-2">
+                  <select name="items[0][product_id]" class="w-full rounded border-gray-300 px-2 py-1" onchange="onProductChange(this)">
+                    <option value="">— Select —</option>
+                    @foreach($products as $p)
+                      <option value="{{ $p->product_id }}"
+                              data-price="{{ is_null($p->price) ? '' : (float)$p->price }}"
+                              data-fp="{{ is_null($p->fp) ? '' : (float)$p->fp }}"
+                              data-page="{{ $p->page ?? '' }}"
+                              data-batch="{{ $p->batch_no ?? '' }}">
                         {{ $p->name }}
                       </option>
                     @endforeach
                   </select>
                 </td>
                 <td class="px-3 py-2 text-right">
-                  <input type="number" min="1" step="1" name="items[{{ $idx }}][quantity]" value="{{ $it['quantity'] }}"
+                  <input type="number" min="1" step="1" name="items[0][quantity]" value="1"
                          class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums"
                          oninput="recalcTotals()">
                 </td>
                 <td class="px-3 py-2 text-right">
-                  <input type="number" step="0.01" name="items[{{ $idx }}][unit_fp]" value="{{ number_format($it['fp'],2,'.','') }}"
+                  <input type="number" step="0.01" name="items[0][unit_fp]" value=""
                          class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums"
                          oninput="recalcTotals()">
                 </td>
                 <td class="px-3 py-2 text-right">
-                  <input type="number" step="0.01" name="items[{{ $idx }}][unit_price]" value="{{ number_format($it['price'],2,'.','') }}"
+                  <input type="number" step="0.01" name="items[0][unit_price]" value=""
                          class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums"
                          oninput="recalcTotals()">
                 </td>
@@ -189,11 +272,11 @@
                   <span class="markupCell font-mono tabular-nums block">₱0.00</span>
                 </td>
                 <td class="px-3 py-2">
-                  <input type="text" name="items[{{ $idx }}][page]" value="{{ $it['page'] ?? '' }}"
+                  <input type="text" name="items[0][page]" value=""
                          class="w-full rounded border-gray-300 px-2 py-1">
                 </td>
                 <td class="px-3 py-2">
-                  <input type="text" name="items[{{ $idx }}][batch_no]" value="{{ $it['batch_no'] ?? '' }}"
+                  <input type="text" name="items[0][batch_no]" value=""
                          class="w-full rounded border-gray-300 px-2 py-1">
                 </td>
                 <td class="px-3 py-2 text-center">
@@ -201,8 +284,7 @@
                           onclick="this.closest('tr').remove(); recalcTotals();">&times;</button>
                 </td>
               </tr>
-              @php $idx++; @endphp
-            @endforeach
+            @endforelse
           </tbody>
         </table>
       </div>
@@ -210,19 +292,23 @@
       {{-- Totals --}}
       <div class="flex flex-wrap justify-end gap-6 text-sm pt-2">
         <label class="text-gray-700">Subtotal ₱
-          <input type="number" name="total_subtotal" value="{{ old('total_subtotal', number_format($order->total_subtotal,2,'.','')) }}"
+          <input type="number" name="total_subtotal"
+                 value="{{ old('total_subtotal', number_format((float)($order->total_subtotal ?? 0),2,'.','')) }}"
                  class="w-28 border-gray-300 rounded text-right px-3 py-2 font-mono tabular-nums" readonly>
         </label>
         <label class="text-gray-700">Tax ₱
-          <input type="number" name="total_tax" value="{{ old('total_tax', number_format($order->total_tax,2,'.','')) }}" step="0.01"
+          <input type="number" name="total_tax"
+                 value="{{ old('total_tax', number_format((float)($order->total_tax ?? 0),2,'.','')) }}" step="0.01"
                  class="w-24 border-gray-300 rounded text-right px-3 py-2 font-mono tabular-nums" oninput="recalcGrand()">
         </label>
         <label class="text-gray-700">Discount ₱
-          <input type="number" name="total_discount" value="{{ old('total_discount', number_format($order->total_discount,2,'.','')) }}" step="0.01"
+          <input type="number" name="total_discount"
+                 value="{{ old('total_discount', number_format((float)($order->total_discount ?? 0),2,'.','')) }}" step="0.01"
                  class="w-24 border-gray-300 rounded text-right px-3 py-2 font-mono tabular-nums" oninput="recalcGrand()">
         </label>
         <label class="text-gray-700">Grand ₱
-          <input type="number" name="total_grand" value="{{ old('total_grand', number_format($order->total_grand,2,'.','')) }}" step="0.01"
+          <input type="number" name="total_grand"
+                 value="{{ old('total_grand', number_format((float)($order->total_grand ?? 0),2,'.','')) }}" step="0.01"
                  class="w-32 border-gray-300 rounded text-right px-3 py-2 font-mono tabular-nums" readonly>
         </label>
       </div>
@@ -245,18 +331,22 @@ function money(n){ n = Number(n||0); return n.toLocaleString(undefined,{minimumF
 function onProductChange(sel){
   const opt = sel?.selectedOptions?.[0];
   if(!opt) return;
+
   const tr = sel.closest('tr');
-  const fp    = opt.dataset.fp    ? Number(opt.dataset.fp)    : null;
-  const price = opt.dataset.price ? Number(opt.dataset.price) : null;
+  const fp    = (opt.dataset.fp !== undefined && opt.dataset.fp !== '') ? Number(opt.dataset.fp) : null;
+  const price = (opt.dataset.price !== undefined && opt.dataset.price !== '') ? Number(opt.dataset.price) : null;
   const page  = opt.dataset.page  || '';
   const batch = opt.dataset.batch || '';
 
-  if (fp !== null)    tr.querySelector('[name*="[unit_fp]"]').value = fp.toFixed(2);
-  if (price !== null) tr.querySelector('[name*="[unit_price]"]').value = price.toFixed(2);
-
+  const fpEl = tr.querySelector('[name*="[unit_fp]"]');
+  const priceEl = tr.querySelector('[name*="[unit_price]"]');
   const pageEl  = tr.querySelector('[name*="[page]"]');
   const batchEl = tr.querySelector('[name*="[batch_no]"]');
-  if (pageEl && !pageEl.value)   pageEl.value  = page;
+
+  if (fpEl && fp !== null) fpEl.value = fp.toFixed(2);
+  if (priceEl && price !== null) priceEl.value = price.toFixed(2);
+
+  if (pageEl && !pageEl.value) pageEl.value = page;
   if (batchEl && !batchEl.value) batchEl.value = batch;
 
   recalcTotals();
@@ -264,6 +354,7 @@ function onProductChange(sel){
 
 function recalcTotals(){
   let subtotal = 0;
+
   document.querySelectorAll('#itemsTbody tr').forEach(tr=>{
     const qty   = Number(tr.querySelector('[name*="[quantity]"]')?.value || 0);
     const price = Number(tr.querySelector('[name*="[unit_price]"]')?.value || 0);
@@ -275,8 +366,10 @@ function recalcTotals(){
 
     subtotal += (qty * price);
   });
+
   const subEl = document.querySelector('[name="total_subtotal"]');
   if (subEl) subEl.value = subtotal.toFixed(2);
+
   recalcGrand();
 }
 
@@ -284,23 +377,24 @@ function recalcGrand(){
   const sub = Number(document.querySelector('[name="total_subtotal"]')?.value || 0);
   const tax = Number(document.querySelector('[name="total_tax"]')?.value || 0);
   const dis = Number(document.querySelector('[name="total_discount"]')?.value || 0);
+
   const grandEl = document.querySelector('[name="total_grand"]');
   if (grandEl) grandEl.value = (sub + tax - dis).toFixed(2);
 }
 
-// initial compute when page loads
 document.addEventListener('DOMContentLoaded', recalcTotals);
 
 function addItemRow(){
   const tbody = document.getElementById('itemsTbody');
   const i = tbody.children.length;
+
   const options = `@foreach($products as $p)
-      <option value="{{ $p->product_id }}"
-              data-price="{{ $p->price ?? '' }}"
-              data-fp="{{ $p->fp ?? '' }}"
-              data-page="{{ $p->page ?? '' }}"
-              data-batch="{{ $p->batch_no ?? '' }}">{{ $p->name }}</option>
-    @endforeach`.trim();
+<option value="{{ $p->product_id }}"
+  data-price="{{ is_null($p->price) ? '' : (float)$p->price }}"
+  data-fp="{{ is_null($p->fp) ? '' : (float)$p->fp }}"
+  data-page="{{ $p->page ?? '' }}"
+  data-batch="{{ $p->batch_no ?? '' }}">{{ $p->name }}</option>
+@endforeach`.trim();
 
   const row = document.createElement('tr');
   row.innerHTML = `
@@ -311,15 +405,15 @@ function addItemRow(){
     </td>
     <td class="px-3 py-2 text-right">
       <input type="number" min="1" step="1" name="items[${i}][quantity]" value="1"
-             class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums" oninput="recalcTotals()">
+        class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums" oninput="recalcTotals()">
     </td>
     <td class="px-3 py-2 text-right">
       <input type="number" step="0.01" name="items[${i}][unit_fp]" value=""
-             class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums" oninput="recalcTotals()">
+        class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums" oninput="recalcTotals()">
     </td>
     <td class="px-3 py-2 text-right">
       <input type="number" step="0.01" name="items[${i}][unit_price]" value=""
-             class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums" oninput="recalcTotals()">
+        class="w-full rounded border-gray-300 text-right px-2 py-1 font-mono tabular-nums" oninput="recalcTotals()">
     </td>
     <td class="px-3 py-2 text-right">
       <span class="markupCell font-mono tabular-nums block">₱0.00</span>
@@ -332,10 +426,11 @@ function addItemRow(){
     </td>
     <td class="px-3 py-2 text-center">
       <button type="button" class="text-red-600 text-lg leading-none"
-              onclick="this.closest('tr').remove(); recalcTotals();">&times;</button>
+        onclick="this.closest('tr').remove(); recalcTotals();">&times;</button>
     </td>
   `;
   tbody.appendChild(row);
+  recalcTotals();
 }
 </script>
 @endpush

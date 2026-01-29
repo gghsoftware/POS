@@ -1,276 +1,327 @@
 @extends('layouts.app')
 
 @section('content')
-    <div class="mx-auto max-w-7xl px-4 py-6 space-y-6">
-        {{-- Header --}}
-        <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div>
-                <p class="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-400">
-                    Finance
-                </p>
-                <h1 class="mt-1 text-2xl font-semibold text-slate-900">
-                    Finance Dashboard
-                </h1>
-                <p class="mt-1 text-sm text-slate-500">
-                    Monitor collections, balances, and payment status across your orders.
-                </p>
-            </div>
+@php
+    $fmtMoney = fn($v) => '₱' . number_format((float)($v ?? 0), 2);
+@endphp
 
-            <div class="flex items-center gap-2">
-                @if($filters['batch_no'] || $filters['customer_id'])
-                    <span class="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-xs text-slate-600">
-                        Filters active
-                        @if($filters['batch_no'])
-                            <span class="inline-flex items-center rounded-full bg-white px-2 py-0.5 text-[11px]">
-                                Batch: {{ $filters['batch_no'] }}
-                            </span>
-                        @endif
-                        @if($filters['customer_id'])
-                            <span class="inline-flex items-center rounded-full bg-white px-2 py-0.5 text-[11px]">
-                                Customer: #{{ $filters['customer_id'] }}
-                            </span>
-                        @endif
-                    </span>
-                @endif
+@push('scripts')
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+<script>
+(() => {
+  const success = @json(session('success'));
+  const error   = @json(session('error'));
+  const hasErrors = {{ $errors->any() ? 'true' : 'false' }};
+  const errors = @json($errors->all());
 
-                <a href="{{ route('finance.index') }}"
-                   class="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50">
-                    Reset Filters
-                </a>
-            </div>
+  const base = {
+    background: '#fff',
+    color: '#000',
+    confirmButtonColor: '#000',
+    customClass: {
+      popup: 'rounded-2xl border border-black/15',
+      title: 'text-black',
+      htmlContainer: 'text-black',
+      confirmButton: 'rounded-xl'
+    }
+  };
+
+  if (success) Swal.fire({ ...base, icon: 'success', title: 'Success', text: success, showConfirmButton: true });
+  if (error)   Swal.fire({ ...base, icon: 'error', title: 'Error', text: error, showConfirmButton: true });
+
+  if (hasErrors) {
+    Swal.fire({
+      ...base,
+      icon: 'warning',
+      title: 'Please fix the following',
+      html: '<div style="text-align:left;max-height:280px;overflow:auto;">' +
+        errors.map(e => '• ' + e).join('<br>') + '</div>',
+      showConfirmButton: true
+    });
+  }
+})();
+</script>
+@endpush
+
+<style>
+  .space {
+    background: #fff;
+    position: relative;
+    overflow: hidden;
+  }
+  .space:before, .space:after {
+    content:"";
+    position:absolute;
+    inset:-2px;
+    pointer-events:none;
+    background-image:
+      radial-gradient(1px 1px at 18px 24px, rgba(0,0,0,.20), transparent 40%),
+      radial-gradient(1px 1px at 120px 160px, rgba(0,0,0,.14), transparent 40%),
+      radial-gradient(1px 1px at 240px 80px, rgba(0,0,0,.16), transparent 40%),
+      radial-gradient(1px 1px at 360px 220px, rgba(0,0,0,.10), transparent 40%),
+      radial-gradient(1px 1px at 520px 140px, rgba(0,0,0,.12), transparent 40%),
+      radial-gradient(1px 1px at 640px 260px, rgba(0,0,0,.08), transparent 40%);
+    background-size: 720px 340px;
+    opacity:.9;
+    animation: drift 20s linear infinite;
+  }
+  .space:after {
+    opacity:.45;
+    filter: blur(.4px);
+    transform: scale(1.25);
+    animation-duration: 32s;
+  }
+  @keyframes drift { from{transform:translate3d(0,0,0)} to{transform:translate3d(-140px,48px,0)} }
+</style>
+
+<div class="space min-h-[calc(100vh-64px)]">
+  <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-10 relative">
+
+    {{-- Header --}}
+    <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div>
+        <div class="inline-flex items-center gap-2 rounded-full bg-black/5 px-3 py-1 text-xs text-black ring-1 ring-black/10 backdrop-blur">
+          <span class="h-2 w-2 rounded-full bg-black"></span>
+          Monochrome Console • Finance
         </div>
+        <h1 class="mt-3 text-2xl sm:text-3xl font-semibold tracking-tight text-black">
+          Finance Dashboard
+        </h1>
+        <p class="mt-1 text-sm text-black/70">
+          White. Black. Numbers. No distractions.
+        </p>
+      </div>
 
-        {{-- Filters --}}
-        <div class="rounded-2xl border border-slate-200 bg-white/80 p-4 shadow-sm backdrop-blur-sm">
-            <form method="GET" action="{{ route('finance.index') }}" class="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-                <div class="grid w-full gap-3 md:grid-cols-4">
-                    {{-- Date From --}}
-                    <div class="flex flex-col gap-1">
-                        <label for="from" class="text-xs font-medium text-slate-600">
-                            From
-                        </label>
-                        <input
-                            type="date"
-                            name="from"
-                            id="from"
-                            value="{{ $filters['from'] }}"
-                            class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400"
-                        >
-                    </div>
+      <div class="flex gap-2">
+        <a href="{{ route('finance.index') }}"
+           class="inline-flex items-center justify-center rounded-2xl bg-black/5 px-4 py-2 text-sm text-black ring-1 ring-black/10 hover:bg-black/10 backdrop-blur">
+          Reset
+        </a>
 
-                    {{-- Date To --}}
-                    <div class="flex flex-col gap-1">
-                        <label for="to" class="text-xs font-medium text-slate-600">
-                            To
-                        </label>
-                        <input
-                            type="date"
-                            name="to"
-                            id="to"
-                            value="{{ $filters['to'] }}"
-                            class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400"
-                        >
-                    </div>
-
-                    {{-- Batch No --}}
-                    <div class="flex flex-col gap-1">
-                        <label for="batch_no" class="text-xs font-medium text-slate-600">
-                            Batch No
-                        </label>
-                        <input
-                            type="text"
-                            name="batch_no"
-                            id="batch_no"
-                            value="{{ $filters['batch_no'] }}"
-                            placeholder="e.g. 55555"
-                            class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400"
-                        >
-                    </div>
-
-                    {{-- Customer --}}
-                    <div class="flex flex-col gap-1">
-                        <label for="customer_id" class="text-xs font-medium text-slate-600">
-                            Customer
-                        </label>
-                        <select
-                            name="customer_id"
-                            id="customer_id"
-                            class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-slate-400"
-                        >
-                            <option value="">All Customers</option>
-                            @foreach ($customers as $customer)
-                                <option
-                                    value="{{ $customer->user_id }}"
-                                    @selected($customer->user_id == $filters['customer_id'])
-                                >
-                                    {{ $customer->full_name }}
-                                </option>
-                            @endforeach
-                        </select>
-                    </div>
-                </div>
-
-                <div class="flex justify-end gap-2">
-                    <button
-                        type="submit"
-                        class="inline-flex items-center rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 focus-visible:ring-offset-2"
-                    >
-                        Apply Filters
-                    </button>
-                </div>
-            </form>
-        </div>
-
-        {{-- Summary Cards --}}
-        <div class="grid gap-4 md:grid-cols-3">
-            <div class="relative overflow-hidden rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-900 via-slate-900 to-slate-800 p-4 shadow-sm">
-                <div class="flex items-start justify-between">
-                    <div>
-                        <p class="text-xs font-medium uppercase tracking-[0.16em] text-slate-400">
-                            Total Grand
-                        </p>
-                        <p class="mt-2 text-2xl font-semibold text-white">
-                            ₱{{ number_format($totals['grand'], 2) }}
-                        </p>
-                    </div>
-                    <div class="rounded-full bg-slate-800/80 px-3 py-1 text-[11px] text-slate-300">
-                        All filtered orders
-                    </div>
-                </div>
-            </div>
-
-            <div class="rounded-2xl border border-emerald-100 bg-emerald-50/80 p-4 shadow-sm">
-                <p class="text-xs font-medium uppercase tracking-[0.16em] text-emerald-700">
-                    Total Paid
-                </p>
-                <p class="mt-2 text-2xl font-semibold text-emerald-900">
-                    ₱{{ number_format($totals['paid'], 2) }}
-                </p>
-                <p class="mt-1 text-xs text-emerald-700/80">
-                    Sum of all payments under current filters
-                </p>
-            </div>
-
-            <div class="rounded-2xl border border-amber-100 bg-amber-50/80 p-4 shadow-sm">
-                <p class="text-xs font-medium uppercase tracking-[0.16em] text-amber-700">
-                    Outstanding Balance
-                </p>
-                <p class="mt-2 text-2xl font-semibold text-amber-900">
-                    ₱{{ number_format($totals['balance'], 2) }}
-                </p>
-                <p class="mt-1 text-xs text-amber-700/80">
-                    Remaining collectible based on filtered orders
-                </p>
-            </div>
-        </div>
-
-        {{-- Payments Table --}}
-        <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-            <div class="flex items-center justify-between border-b border-slate-100 px-4 py-3">
-                <div>
-                    <h2 class="text-sm font-semibold text-slate-900">
-                        Payment Activity
-                    </h2>
-                    <p class="mt-0.5 text-xs text-slate-500">
-                        Showing {{ $payments->count() }} payment{{ $payments->count() === 1 ? '' : 's' }} matching current filters.
-                    </p>
-                </div>
-            </div>
-
-            <div class="overflow-x-auto">
-                <table class="min-w-full border-collapse text-sm">
-                    <thead class="bg-slate-50/80 text-xs font-medium uppercase tracking-wide text-slate-500">
-                        <tr>
-                            <th class="px-3 py-2 text-left">Order No</th>
-                            <th class="px-3 py-2 text-left">Batch No</th>
-                            <th class="px-3 py-2 text-left">Customer</th>
-                            <th class="px-3 py-2 text-left">Payment Date</th>
-                            <th class="px-3 py-2 text-right">Total Amount</th>
-                            <th class="px-3 py-2 text-left">Paid Date</th>
-                            <th class="px-3 py-2 text-right">Paid Amount</th>
-                            <th class="px-3 py-2 text-left">Method</th>
-                            <th class="px-3 py-2 text-left">Reference</th>
-                            <th class="px-3 py-2 text-right">Status</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                        @forelse ($payments as $payment)
-                            @php
-                                $status = $payment->status;
-                                $statusClass = match ($status) {
-                                    'paid' => 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-                                    'authorized' => 'bg-sky-50 text-sky-700 ring-sky-200',
-                                    'unpaid' => 'bg-amber-50 text-amber-700 ring-amber-200',
-                                    'failed' => 'bg-rose-50 text-rose-700 ring-rose-200',
-                                    'refunded' => 'bg-purple-50 text-purple-700 ring-purple-200',
-                                    'partially_refunded' => 'bg-indigo-50 text-indigo-700 ring-indigo-200',
-                                    default => 'bg-slate-50 text-slate-700 ring-slate-200',
-                                };
-                            @endphp
-                            <tr class="bg-white hover:bg-slate-50/60">
-                                <td class="px-3 py-2 align-top text-slate-900">
-                                    <div class="font-medium">
-                                        {{ $payment->order->order_no ?? '—' }}
-                                    </div>
-                                    <div class="text-[11px] text-slate-500">
-                                        #{{ $payment->order_id }}
-                                    </div>
-                                </td>
-
-                                <td class="px-3 py-2 align-top text-slate-700">
-                                    {{ $payment->order->items->first()->product->batch_no ?? 'No Batch' }}
-                                </td>
-
-                                <td class="px-3 py-2 align-top text-slate-700">
-                                    <div class="text-sm">
-                                        {{ $payment->order->customer->full_name ?? 'Walk-in Customer' }}
-                                    </div>
-                                    @if($payment->order->customer?->phone)
-                                        <div class="text-[11px] text-slate-500">
-                                            {{ $payment->order->customer->phone }}
-                                        </div>
-                                    @endif
-                                </td>
-
-                                <td class="px-3 py-2 align-top text-slate-700">
-                                    {{ $payment->created_at?->format('Y-m-d') ?? '—' }}
-                                </td>
-
-                                <td class="px-3 py-2 align-top text-right text-slate-900">
-                                    ₱{{ number_format($payment->order->total_grand ?? 0, 2) }}
-                                </td>
-
-                                <td class="px-3 py-2 align-top text-slate-700">
-                                    {{ $payment->paid_at ? $payment->paid_at->format('Y-m-d') : '—' }}
-                                </td>
-
-                                <td class="px-3 py-2 align-top text-right text-slate-900">
-                                    ₱{{ number_format($payment->amount, 2) }}
-                                </td>
-
-                                <td class="px-3 py-2 align-top text-slate-700">
-                                    {{ ucfirst($payment->method) }}
-                                </td>
-
-                                <td class="px-3 py-2 align-top text-slate-700">
-                                    {{ $payment->reference ?? '—' }}
-                                </td>
-
-                                <td class="px-3 py-2 align-top text-slate-700">
-                                    {{ $payment->status ?? '—' }}
-                                </td>
-                                </td>
-                            </tr>
-                        @empty
-                            <tr>
-                                <td colspan="10" class="px-3 py-6 text-center text-sm text-slate-500">
-                                    No payments found for the selected filters.
-                                </td>
-                            </tr>
-                        @endforelse
-                    </tbody>
-                </table>
-            </div>
-        </div>
+        <button form="financeFilters"
+                class="inline-flex items-center justify-center rounded-2xl bg-black px-4 py-2 text-sm font-medium text-white hover:bg-black/90 ring-1 ring-black">
+          Apply Filters
+        </button>
+      </div>
     </div>
+
+    {{-- Filters --}}
+    <div class="mt-8 rounded-3xl bg-white ring-1 ring-black/10 backdrop-blur-xl overflow-hidden">
+      <div class="px-6 py-5 border-b border-black/10">
+        <div class="text-sm font-medium text-black">Filters</div>
+        <div class="text-xs text-black/60 mt-1">Filter by date, batch, and registered customer.</div>
+      </div>
+
+      <form id="financeFilters" method="GET" action="{{ route('finance.index') }}" class="p-6">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-2">
+            <label class="text-xs font-medium text-black">From</label>
+            <input type="date" name="from" value="{{ $filters['from'] ?? '' }}"
+                   class="mt-2 w-full rounded-2xl bg-white text-black ring-1 ring-black/15 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-black">
+          </div>
+
+          <div class="lg:col-span-2">
+            <label class="text-xs font-medium text-black">To</label>
+            <input type="date" name="to" value="{{ $filters['to'] ?? '' }}"
+                   class="mt-2 w-full rounded-2xl bg-white text-black ring-1 ring-black/15 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-black">
+          </div>
+
+          <div class="lg:col-span-3">
+            <label class="text-xs font-medium text-black">Batch No</label>
+            <input type="text" name="batch_no" value="{{ $filters['batch_no'] ?? '' }}" placeholder="BATCH-001"
+                   class="mt-2 w-full rounded-2xl bg-white text-black placeholder:text-black/40 ring-1 ring-black/15 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-black">
+          </div>
+
+          <div class="lg:col-span-3">
+            <label class="text-xs font-medium text-black">Customer (Registered)</label>
+            <select name="customer_id"
+                    class="mt-2 w-full rounded-2xl bg-white text-black ring-1 ring-black/15 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-black">
+              <option value="">All</option>
+              @foreach($customers as $c)
+                <option value="{{ $c->user_id }}" {{ (string)($filters['customer_id'] ?? '') === (string)$c->user_id ? 'selected' : '' }}>
+                  {{ $c->full_name }}
+                </option>
+              @endforeach
+            </select>
+          </div>
+
+          <div class="lg:col-span-2 flex items-end">
+            <div class="w-full rounded-2xl bg-black/5 ring-1 ring-black/10 p-4">
+              <div class="text-[11px] text-black/60">Tip: Use batch + date for clean reconciliation.</div>
+            </div>
+          </div>
+        </div>
+      </form>
+    </div>
+
+    {{-- Totals --}}
+    <div class="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div class="rounded-3xl bg-white ring-1 ring-black/10 backdrop-blur-xl p-6">
+        <div class="text-xs text-black/60">Grand Total</div>
+        <div class="mt-2 text-2xl font-semibold tracking-tight text-black">
+          {{ $fmtMoney($totals['grand'] ?? 0) }}
+        </div>
+      </div>
+
+      <div class="rounded-3xl bg-white ring-1 ring-black/10 backdrop-blur-xl p-6">
+        <div class="text-xs text-black/60">Paid</div>
+        <div class="mt-2 text-2xl font-semibold tracking-tight text-black">
+          {{ $fmtMoney($totals['paid'] ?? 0) }}
+        </div>
+      </div>
+
+      <div class="rounded-3xl bg-white ring-1 ring-black/10 backdrop-blur-xl p-6">
+        <div class="text-xs text-black/60">Balance</div>
+        <div class="mt-2 text-2xl font-semibold tracking-tight text-black">
+          {{ $fmtMoney($totals['balance'] ?? 0) }}
+        </div>
+      </div>
+    </div>
+
+    {{-- ✅ Blade-only paid map (NO backend changes) --}}
+    @php
+      $paidByOrder = [];
+      foreach ($payments as $p) {
+          $oid = $p->order_id ?? null;
+          if (!$oid) continue;
+          $paidByOrder[$oid] = ($paidByOrder[$oid] ?? 0) + (float)($p->amount ?? 0);
+      }
+    @endphp
+
+    {{-- Orders --}}
+    <div class="mt-6 rounded-3xl bg-white ring-1 ring-black/10 backdrop-blur-xl overflow-hidden">
+      <div class="px-6 py-5 border-b border-black/10 flex items-center justify-between">
+        <div>
+          <div class="text-sm font-medium text-black">Orders</div>
+          <div class="text-xs text-black/60 mt-1">Filtered list.</div>
+        </div>
+      </div>
+
+      <div class="overflow-auto">
+        <table class="min-w-full text-sm">
+          <thead class="sticky top-0 bg-white backdrop-blur border-b border-black/10">
+            <tr class="text-left text-xs uppercase tracking-wider text-black/60">
+              <th class="px-6 py-3">Order No</th>
+              <th class="px-6 py-3">Order Date</th>
+              <th class="px-6 py-3">Customer</th>
+              <th class="px-6 py-3">Batch</th>
+              <th class="px-6 py-3 text-right">Total</th>
+              <th class="px-6 py-3 text-right">Balance</th>
+            </tr>
+          </thead>
+
+          <tbody class="divide-y divide-black/10">
+            @forelse($orders as $order)
+              @php
+                $firstItem = $order->items->first();
+                $batchNo = $firstItem?->product?->batch_no;
+
+                $grand = (float) ($order->total_grand ?? 0);
+                $paid  = (float) ($paidByOrder[$order->order_id] ?? 0);
+                $bal   = max(0, $grand - $paid);
+              @endphp
+              <tr class="hover:bg-black/5 transition">
+                <td class="px-6 py-4 text-black font-medium">{{ $order->order_no }}</td>
+                <td class="px-6 py-4 text-black/80">{{ \Carbon\Carbon::parse($order->order_date)->format('Y-m-d H:i') }}</td>
+                <td class="px-6 py-4 text-black/80">{{ $order->customer_display_name ?? 'Walk-in Customer' }}</td>
+                <td class="px-6 py-4">
+                  <span class="inline-flex items-center rounded-2xl bg-black/5 px-2.5 py-1 ring-1 ring-black/15 text-black/80">
+                    {{ $batchNo ?? 'No Batch' }}
+                  </span>
+                </td>
+
+                <td class="px-6 py-4 text-right text-black font-semibold">
+                  {{ $fmtMoney($grand) }}
+                </td>
+
+                <td class="px-6 py-4 text-right font-semibold {{ $bal > 0 ? 'text-black' : 'text-black/60' }}">
+                  {{ $fmtMoney($bal) }}
+                </td>
+              </tr>
+            @empty
+              <tr>
+                <td colspan="6" class="px-6 py-12 text-center text-black/60">No orders found.</td>
+              </tr>
+            @endforelse
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    {{-- Payments --}}
+    <div class="mt-6 rounded-3xl bg-white ring-1 ring-black/10 backdrop-blur-xl overflow-hidden">
+      <div class="px-6 py-5 border-b border-black/10">
+        <div class="text-sm font-medium text-black">Payments</div>
+        <div class="text-xs text-black/60 mt-1">Filtered payments.</div>
+      </div>
+
+      <div class="overflow-auto">
+        <table class="min-w-full text-sm">
+          <thead class="sticky top-0 bg-white backdrop-blur border-b border-black/10">
+            <tr class="text-left text-xs uppercase tracking-wider text-black/60">
+              <th class="px-6 py-3">Order</th>
+              <th class="px-6 py-3">Batch</th>
+              <th class="px-6 py-3">Customer</th>
+              <th class="px-6 py-3">Paid Date</th>
+              <th class="px-6 py-3 text-right">Order Total</th>
+              <th class="px-6 py-3 text-right">Paid Amount</th>
+              <th class="px-6 py-3">Method</th>
+              <th class="px-6 py-3">Reference</th>
+            </tr>
+          </thead>
+
+          <tbody class="divide-y divide-black/10">
+            @forelse($payments as $payment)
+              <tr class="hover:bg-black/5 transition">
+                <td class="px-6 py-4">
+                  <div class="text-black font-medium">{{ $payment->order_no ?? '—' }}</div>
+                  <div class="text-xs text-black/50">#{{ $payment->order_id }}</div>
+                </td>
+
+                <td class="px-6 py-4">
+                  <span class="inline-flex items-center rounded-2xl bg-black/5 px-2.5 py-1 ring-1 ring-black/15 text-black/80">
+                    {{ $payment->batch_no ?? 'No Batch' }}
+                  </span>
+                </td>
+
+                <td class="px-6 py-4">
+                  <div class="text-black/80">{{ $payment->customer_display_name ?? 'Walk-in Customer' }}</div>
+                  @if(!empty($payment->customer_display_phone))
+                    <div class="text-xs text-black/50">{{ $payment->customer_display_phone }}</div>
+                  @endif
+                </td>
+
+                <td class="px-6 py-4 text-black/80">
+                  {{ optional($payment->created_at)->format('Y-m-d') ?? '—' }}
+                </td>
+
+                <td class="px-6 py-4 text-right text-black font-semibold">
+                  {{ $fmtMoney((float)($payment->order_total_grand ?? 0)) }}
+                </td>
+
+                <td class="px-6 py-4 text-right text-black font-semibold">
+                  {{ $fmtMoney((float)($payment->amount ?? 0)) }}
+                </td>
+
+                <td class="px-6 py-4 text-black/80">
+                  {{ $payment->method ?? $payment->payment_method ?? '—' }}
+                </td>
+
+                <td class="px-6 py-4 text-black/80">
+                  <span class="inline-flex max-w-[240px] truncate rounded-2xl bg-black/5 px-2.5 py-1 ring-1 ring-black/15">
+                    {{ $payment->reference ?? $payment->ref_no ?? '—' }}
+                  </span>
+                </td>
+              </tr>
+            @empty
+              <tr>
+                <td colspan="8" class="px-6 py-12 text-center text-black/60">No payments found.</td>
+              </tr>
+            @endforelse
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
 @endsection

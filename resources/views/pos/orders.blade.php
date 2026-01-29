@@ -23,6 +23,13 @@
 
             {{-- New order button --}}
             <div class="flex gap-2">
+
+            <a
+        href="{{ route('pos.orders.import') }}"
+        class="inline-flex items-center rounded-md border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"
+    >
+        Import CSV
+    </a>
                 <a
                     href="{{ route('pos.orders.create') }}"
                     class="inline-flex items-center rounded-md bg-indigo-600 px-3 py-2 text-xs sm:text-sm font-medium text-white shadow-sm hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2"

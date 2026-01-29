@@ -1,371 +1,430 @@
 @extends('layouts.app')
 
 @section('content')
+@php
+    $money = fn($n) => '₱' . number_format((float)($n ?? 0), 2);
+@endphp
+
 <div class="min-h-screen bg-slate-100 py-8">
     <div class="max-w-6xl mx-auto px-4 space-y-6">
 
-        {{-- Page header + filters --}}
+        {{-- Header + Date Filters --}}
         <div class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
             <div>
-                <h1 class="text-xl font-semibold text-slate-900">
-                    Payment Logs
-                </h1>
+                <h1 class="text-xl font-semibold text-slate-900">Payment Logs</h1>
                 <p class="text-sm text-slate-500">
                     View encoded payments and record new payments for customer orders.
                 </p>
             </div>
 
-            {{-- Date filters --}}
-            <form
-                method="GET"
-                action="{{ route('finance.payments.index') }}"
-                class="flex flex-col gap-2 sm:flex-row sm:items-center text-xs sm:text-sm"
-            >
+            <form method="GET"
+                  action="{{ route('finance.payments.index') }}"
+                  class="flex flex-col gap-2 sm:flex-row sm:items-center text-xs sm:text-sm">
                 <div class="flex items-center gap-2">
-                    <label for="from" class="text-slate-600 whitespace-nowrap">From</label>
-                    <input
-                        type="date"
-                        id="from"
-                        name="from"
-                        value="{{ $filters['from'] ?? '' }}"
-                        class="block w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs sm:text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    >
+                    <label class="text-slate-600">From</label>
+                    <input type="date" name="from" value="{{ $filters['from'] ?? '' }}"
+                           class="rounded-md border border-slate-300 bg-white px-2 py-1.5">
                 </div>
 
                 <div class="flex items-center gap-2">
-                    <label for="to" class="text-slate-600 whitespace-nowrap">To</label>
-                    <input
-                        type="date"
-                        id="to"
-                        name="to"
-                        value="{{ $filters['to'] ?? '' }}"
-                        class="block w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs sm:text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    >
+                    <label class="text-slate-600">To</label>
+                    <input type="date" name="to" value="{{ $filters['to'] ?? '' }}"
+                           class="rounded-md border border-slate-300 bg-white px-2 py-1.5">
                 </div>
 
-                <button
-                    type="submit"
-                    class="inline-flex items-center justify-center rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                >
+                <button class="rounded-md border border-slate-300 bg-white px-3 py-1.5 hover:bg-slate-50">
                     Apply
                 </button>
             </form>
         </div>
 
-        {{-- Flash status --}}
-        @if (session('status'))
-            <div class="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+        {{-- Flash --}}
+        @if(session('status'))
+            <div class="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
                 {{ session('status') }}
             </div>
         @endif
 
-        {{-- Main grid: Payments table + Encode form --}}
-        <div class="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1.3fr)]">
-            {{-- Payments table --}}
-            <section class="rounded-lg border border-slate-200 bg-white">
-                <header class="flex items-center justify-between border-b border-slate-100 px-4 py-3">
-                    <h2 class="text-sm font-medium text-slate-800">
-                        Recent Payments
-                    </h2>
-                    <span class="text-xs text-slate-500">
-                        {{ $payments->count() }} record(s)
-                    </span>
-                </header>
+        @if($errors->any())
+            <div class="rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+                <div class="font-medium">Please fix the following:</div>
+                <ul class="mt-2 list-disc pl-5">
+                    @foreach($errors->all() as $e)
+                        <li>{{ $e }}</li>
+                    @endforeach
+                </ul>
+            </div>
+        @endif
 
-                <div class="overflow-x-auto">
-                    <table class="min-w-full text-left text-xs sm:text-sm">
-                        <thead class="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
-                            <tr>
-                                <th class="px-4 py-2">Date</th>
-                                <th class="px-4 py-2">Order</th>
-                                <th class="px-4 py-2">Customer</th>
-                                <th class="px-4 py-2 text-right">Payment / Balance</th>
-                                <th class="px-4 py-2">Method</th>
-                                <th class="px-4 py-2 text-center">Status</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-slate-100 bg-white">
-                            @forelse ($payments as $payment)
-                                @php
-                                    /** @var \App\Models\Order|null $order */
-                                    $order    = $payment->order;
-                                    $customer = $order?->customer;
+        {{-- Payments Table --}}
+        <section class="rounded-lg border border-slate-200 bg-white">
+            <header class="border-b border-slate-100 px-4 py-3 flex justify-between">
+                <h2 class="text-sm font-medium text-slate-800">Recent Payments</h2>
+                <span class="text-xs text-slate-500">{{ $payments->count() }} record(s)</span>
+            </header>
 
-                                    // Compute net paid + remaining balance for this order
-                                    $orderPaidTotal = $order
-                                        ? $order->payments()
-                                            ->whereIn('status', \App\Models\Payment::paidStatuses())
-                                            ->sum('amount')
-                                        : 0;
+            <div class="overflow-x-auto">
+                <table class="min-w-full text-xs sm:text-sm">
+                    <thead class="bg-slate-50 text-[11px] uppercase text-slate-500">
+                        <tr>
+                            <th class="px-4 py-2">Date</th>
+                            <th class="px-4 py-2">Order</th>
+                            <th class="px-4 py-2">Batch</th>
+                            <th class="px-4 py-2">Customer</th>
+                            <th class="px-4 py-2 text-right">Amount</th>
+                            <th class="px-4 py-2 text-right">Remaining</th>
+                            <th class="px-4 py-2">Method</th>
+                            <th class="px-4 py-2">Reference</th>
+                        </tr>
+                    </thead>
 
-                                    $orderRefundedTotal = $order
-                                        ? $order->payments()
-                                            ->whereIn('status', \App\Models\Payment::refundedStatuses())
-                                            ->sum('amount')
-                                        : 0;
+                    <tbody class="divide-y divide-slate-100">
+                        @forelse ($payments as $payment)
+                            @php $date = $payment->paid_at ?? $payment->created_at; @endphp
+                            <tr class="hover:bg-slate-50">
+                                <td class="px-4 py-2 text-slate-600">
+                                    {{ optional($date)->format('Y-m-d') ?? '—' }}
+                                </td>
 
-                                    $orderNetPaid = max(0, $orderPaidTotal - $orderRefundedTotal);
-                                    $orderTotal   = (float) ($order->total_grand ?? 0);
-                                    $orderBalance = max(0, $orderTotal - $orderNetPaid);
-                                @endphp
-                                <tr class="hover:bg-slate-50/80">
-                                    {{-- Date --}}
-                                    <td class="px-4 py-2 align-top text-[11px] sm:text-xs text-slate-600">
-                                        {{ optional($payment->paid_at ?? $payment->created_at)->format('Y-m-d') }}
-                                    </td>
+                                <td class="px-4 py-2">
+                                    <div class="font-medium text-slate-800">
+                                        #{{ $payment->order_no ?? $payment->order_id ?? '—' }}
+                                    </div>
+                                    <div class="text-[11px] text-slate-500">
+                                        {{ optional($payment->order_date)->format('Y-m-d') ?? '' }}
+                                    </div>
+                                </td>
 
-                                    {{-- Order --}}
-                                    <td class="px-4 py-2 align-top">
-                                        @if($order)
-                                            <div class="text-xs font-medium text-slate-800">
-                                                #{{ $order->order_no ?? $order->order_id }}
-                                            </div>
-                                            <div class="text-[11px] text-slate-500">
-                                                {{ $order->order_date?->format('Y-m-d') ?? '—' }}
-                                            </div>
-                                        @else
-                                            <span class="text-[11px] text-slate-400">No order</span>
-                                        @endif
-                                    </td>
+                                <td class="px-4 py-2 text-slate-600">
+                                    {{ $payment->batch_no ?? '—' }}
+                                </td>
 
-                                    {{-- Customer --}}
-                                    <td class="px-4 py-2 align-top">
-                                        @if($customer)
-                                            <div class="text-xs font-medium text-slate-800">
-                                                {{ $customer->full_name }}
-                                            </div>
-                                            @if($customer->email)
-                                                <div class="text-[11px] text-slate-500">
-                                                    {{ $customer->email }}
-                                                </div>
-                                            @endif
-                                        @else
-                                            <span class="text-[11px] text-slate-400">No customer</span>
-                                        @endif
-                                    </td>
-
-                                    {{-- Amount + Remaining balance --}}
-                                    <td class="px-4 py-2 align-top text-right">
-                                        <div class="text-xs font-semibold text-slate-900">
-                                            ₱{{ number_format($payment->amount, 2) }}
+                                <td class="px-4 py-2">
+                                    <div class="font-medium text-slate-800">
+                                        {{ $payment->customer_display_name ?? 'Walk-in Customer' }}
+                                    </div>
+                                    @if(!empty($payment->customer_display_contact))
+                                        <div class="text-[11px] text-slate-500">
+                                            {{ $payment->customer_display_contact }}
                                         </div>
-                                        @if($order)
-                                            <div class="mt-0.5 text-[11px] text-slate-500">
-                                                Total: ₱{{ number_format($orderTotal, 2) }}
-                                            </div>
-                                            <div class="text-[11px] text-slate-500">
-                                                Paid so far: ₱{{ number_format($orderNetPaid, 2) }}
-                                            </div>
-                                            <div class="text-[11px] font-medium {{ $orderBalance > 0 ? 'text-amber-600' : 'text-emerald-600' }}">
-                                                Balance: ₱{{ number_format($orderBalance, 2) }}
-                                            </div>
-                                        @endif
-                                    </td>
+                                    @endif
+                                </td>
 
-                                    {{-- Method (use paymentMethods table if available) --}}
-                                    <td class="px-4 py-2 align-top text-xs text-slate-600">
-                                        @if($payment->paymentMethod)
-                                            {{ $payment->paymentMethod->name }}
-                                        @else
-                                            {{ ucfirst($payment->method) }}
-                                        @endif
-                                    </td>
+                                <td class="px-4 py-2 text-right font-semibold">
+                                    {{ $money($payment->amount ?? 0) }}
+                                </td>
 
-                                    {{-- Status --}}
-                                    <td class="px-4 py-2 align-top text-center">
-                                        @php
-                                            $label = $statusOptions[$payment->status] ?? ucfirst($payment->status);
-                                            $color =
-                                                match($payment->status) {
-                                                    \App\Models\Payment::ST_CONFIRMED_LOG => 'bg-emerald-50 text-emerald-700 ring-emerald-100',
-                                                    \App\Models\Payment::ST_REFUNDED_LOG  => 'bg-amber-50 text-amber-700 ring-amber-100',
-                                                    \App\Models\Payment::ST_CANCELLED_LOG => 'bg-rose-50 text-rose-700 ring-rose-100',
-                                                    default                              => 'bg-slate-50 text-slate-700 ring-slate-100',
-                                                };
-                                        @endphp
-                                        <span class="inline-flex rounded-full px-2.5 py-1 text-[11px] font-medium ring-1 {{ $color }}">
-                                            {{ $label }}
-                                        </span>
-                                    </td>
-                                </tr>
-                            @empty
-                                <tr>
-                                    <td colspan="6" class="px-4 py-6 text-center text-xs text-slate-400">
-                                        No payments found for this date range.
-                                    </td>
-                                </tr>
-                            @endforelse
-                        </tbody>
-                    </table>
-                </div>
-            </section>
+                                <td class="px-4 py-2 text-right font-semibold text-slate-800">
+                                    {{ $money($payment->remaining_balance ?? 0) }}
+                                </td>
 
-            {{-- Encode Payment form --}}
-            <section class="rounded-lg border border-slate-200 bg-white">
-                <header class="border-b border-slate-100 px-4 py-3">
-                    <h2 class="text-sm font-medium text-slate-800">
-                        Encode Payment
-                    </h2>
-                    <p class="mt-0.5 text-[11px] text-slate-500">
-                        Only orders with remaining balance are shown.
+                                <td class="px-4 py-2 text-slate-700">
+                                    {{ $payment->method ?? '—' }}
+                                </td>
+
+                                <td class="px-4 py-2 text-slate-700">
+                                    <span class="inline-flex max-w-[260px] truncate rounded-md bg-slate-50 px-2 py-1 ring-1 ring-slate-200">
+                                        {{ $payment->reference ?? '—' }}
+                                    </span>
+                                </td>
+                            </tr>
+                        @empty
+                            <tr>
+                                <td colspan="8" class="px-4 py-6 text-center text-slate-400">
+                                    No payments found.
+                                </td>
+                            </tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        {{-- Encode Payment --}}
+        <section class="rounded-lg border border-slate-200 bg-white">
+            <header class="border-b border-slate-100 px-4 py-3">
+                <h2 class="text-sm font-medium text-slate-800">Encode Payment</h2>
+                <p class="text-xs text-slate-500 mt-1">
+                    Search by Customer, Invoice #, Batch (ID/No), or Order #.
+                </p>
+            </header>
+
+            <form method="POST"
+                  action="{{ route('finance.payments.store') }}"
+                  class="px-4 py-4 space-y-4">
+                @csrf
+
+                {{-- ✅ Searchable Order Picker --}}
+                <div class="relative">
+                    <label class="block text-xs font-medium text-slate-700">Invoice / Order to apply payment</label>
+
+                    {{-- Hidden value actually submitted --}}
+                    <input type="hidden" name="order_id" id="order_id" value="{{ old('order_id') }}">
+
+                    {{-- Search box --}}
+                    <input
+                        type="text"
+                        id="orderSearch"
+                        autocomplete="off"
+                        placeholder="Type: Belle Lustre, INV-B96, Batch 96, BatchNo 96, Order#123..."
+                        class="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                    />
+
+                    {{-- Selected preview --}}
+                    <div id="selectedPreview" class="mt-2 hidden rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                        <div class="font-medium text-slate-800" id="selectedLabel"></div>
+                        <div class="text-slate-500 mt-0.5" id="selectedSub"></div>
+                    </div>
+
+                    {{-- Results dropdown --}}
+                    <div
+                        id="orderResults"
+                        class="absolute z-20 mt-2 hidden w-full overflow-hidden rounded-md border border-slate-200 bg-white shadow-lg"
+                    >
+                        <div class="max-h-72 overflow-auto" id="orderResultsList"></div>
+
+                        <div class="border-t border-slate-100 px-3 py-2 text-[11px] text-slate-500">
+                            Tip: press <span class="font-semibold">↑/↓</span> then <span class="font-semibold">Enter</span>
+                        </div>
+                    </div>
+
+                    <p class="mt-1 text-[11px] text-slate-500">
+                        This selects an <span class="font-semibold">Order</span>. Invoice # is computed (batch-based) for searching.
                     </p>
-                </header>
+                </div>
 
-                <form method="POST" action="{{ route('finance.payments.store') }}" class="px-4 py-4 space-y-4">
-                    @csrf
-
-                    {{-- keep filters on redirect --}}
-                    <input type="hidden" name="from" value="{{ $filters['from'] ?? '' }}">
-                    <input type="hidden" name="to" value="{{ $filters['to'] ?? '' }}">
-
-                    {{-- Order --}}
-                    <div class="space-y-1.5">
-                        <label for="order_id" class="block text-xs font-medium text-slate-700">
-                            Order
-                        </label>
-                        <select
-                            id="order_id"
-                            name="order_id"
-                            required
-                            class="block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        >
-                            <option value="">Select an order</option>
-                            @foreach ($orders as $order)
-                                @php
-                                    $customer           = $order->customer;
-                                    $orderPaidTotalSel  = $order->payments()
-                                        ->whereIn('status', \App\Models\Payment::paidStatuses())
-                                        ->sum('amount');
-                                    $orderRefundedSel   = $order->payments()
-                                        ->whereIn('status', \App\Models\Payment::refundedStatuses())
-                                        ->sum('amount');
-                                    $orderNetPaidSel    = max(0, $orderPaidTotalSel - $orderRefundedSel);
-                                    $orderTotalSel      = (float) ($order->total_grand ?? 0);
-                                    $orderBalanceSel    = max(0, $orderTotalSel - $orderNetPaidSel);
-                                @endphp
-                                <option value="{{ $order->order_id }}">
-                                    #{{ $order->order_no ?? $order->order_id }}
-                                    — {{ $customer?->full_name ?? 'Walk-in / Unknown' }}
-                                    — Total: ₱{{ number_format($orderTotalSel, 2) }}
-                                    — Paid: ₱{{ number_format($orderNetPaidSel, 2) }}
-                                    — Bal: ₱{{ number_format($orderBalanceSel, 2) }}
-                                </option>
-                            @endforeach
-                        </select>
-                        @error('order_id')
-                            <p class="text-[11px] text-rose-600 mt-0.5">{{ $message }}</p>
-                        @enderror
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-medium text-slate-700">Amount</label>
+                        <input type="number" name="amount" step="0.01" min="0.01" required
+                               value="{{ old('amount') }}"
+                               class="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2">
                     </div>
 
-                    {{-- Method (generic channel: cash/card/e-wallet/bank/other) --}}
-                    <div class="space-y-1.5">
-                        <label for="method" class="block text-xs font-medium text-slate-700">
-                            Channel
-                        </label>
-                        <select
-                            id="method"
-                            name="method"
-                            required
-                            class="block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        >
-                            <option value="cash">Cash</option>
-                            <option value="card">Card</option>
-                            <option value="e-wallet">E-wallet</option>
-                            <option value="bank">Bank transfer</option>
-                            <option value="other">Other</option>
-                        </select>
-                        @error('method')
-                            <p class="text-[11px] text-rose-600 mt-0.5">{{ $message }}</p>
-                        @enderror
+                    <div>
+                        <label class="block text-xs font-medium text-slate-700">Paid At (optional)</label>
+                        <input type="datetime-local" name="paid_at"
+                               value="{{ old('paid_at') }}"
+                               class="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2">
                     </div>
+                </div>
 
-                    {{-- Payment method (specific: BDO, BPI, GCash, etc.) --}}
-                    <div class="space-y-1.5">
-                        <label for="payment_method_id" class="block text-xs font-medium text-slate-700">
-                            Payment method
-                        </label>
-                        <select
-                            id="payment_method_id"
-                            name="payment_method_id"
-                            class="block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        >
-                            <option value="">Select method (optional)</option>
-                            @foreach($paymentMethods as $pm)
-                                <option value="{{ $pm->id }}">
-                                    {{ $pm->name }}
-                                </option>
-                            @endforeach
-                        </select>
-                        @error('payment_method_id')
-                            <p class="text-[11px] text-rose-600 mt-0.5">{{ $message }}</p>
-                        @enderror
-                    </div>
+                {{-- Payment Method from DB --}}
+                <div>
+                    <label class="block text-xs font-medium text-slate-700">Payment Method</label>
+                    <select name="payment_method_id" class="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2">
+                        <option value="">— Select payment method —</option>
+                        @foreach($paymentMethods as $pm)
+                            <option value="{{ $pm->id }}" @selected(old('payment_method_id') == $pm->id)>{{ $pm->name }}</option>
+                        @endforeach
+                    </select>
+                    <p class="mt-1 text-[11px] text-slate-500">
+                        Saves to <code>payment_method_id</code> (optional).
+                    </p>
+                </div>
 
-                    {{-- Amount --}}
-                    <div class="space-y-1.5">
-                        <label for="amount" class="block text-xs font-medium text-slate-700">
-                            Amount
-                        </label>
-                        <input
-                            type="number"
-                            name="amount"
-                            id="amount"
-                            min="0.01"
-                            step="0.01"
-                            required
-                            class="block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        >
-                        @error('amount')
-                            <p class="text-[11px] text-rose-600 mt-0.5">{{ $message }}</p>
-                        @enderror
-                    </div>
+                {{-- Required by controller validation --}}
+                <div>
+                    <label class="block text-xs font-medium text-slate-700">Method (required)</label>
+                    <select name="method" required class="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2">
+                        <option value="cash" @selected(old('method')==='cash')>Cash</option>
+                        <option value="card" @selected(old('method')==='card')>Card</option>
+                        <option value="e-wallet" @selected(old('method')==='e-wallet')>E-wallet</option>
+                        <option value="bank" @selected(old('method')==='bank')>Bank</option>
+                    </select>
+                </div>
 
-                    {{-- Reference --}}
-                    <div class="space-y-1.5">
-                        <label for="reference" class="block text-xs font-medium text-slate-700">
-                            Reference / OR No. (optional)
-                        </label>
-                        <input
-                            type="text"
-                            name="reference"
-                            id="reference"
-                            maxlength="128"
-                            class="block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                            placeholder="Bank ref, e-wallet ref, OR number, etc."
-                        >
-                        @error('reference')
-                            <p class="text-[11px] text-rose-600 mt-0.5">{{ $message }}</p>
-                        @enderror
-                    </div>
+                <div>
+                    <label class="block text-xs font-medium text-slate-700">Reference (optional)</label>
+                    <input type="text" name="reference" maxlength="128"
+                           value="{{ old('reference') }}"
+                           class="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2"
+                           placeholder="e.g. GCash Ref No / Bank Txn ID">
+                </div>
 
-                    {{-- Paid at --}}
-                    <div class="space-y-1.5">
-                        <label for="paid_at" class="block text-xs font-medium text-slate-700">
-                            Paid date (optional)
-                        </label>
-                        <input
-                            type="date"
-                            name="paid_at"
-                            id="paid_at"
-                            class="block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                        >
-                        @error('paid_at')
-                            <p class="text-[11px] text-rose-600 mt-0.5">{{ $message }}</p>
-                        @enderror
-                    </div>
-
-                    <div class="pt-2">
-                        <button
-                            type="submit"
-                            class="inline-flex w-full items-center justify-center rounded-md bg-indigo-600 px-4 py-2.5 text-xs sm:text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-1 focus:ring-offset-white"
-                        >
-                            Save Payment
-                        </button>
-                    </div>
-                </form>
-            </section>
-        </div>
+                <button class="w-full rounded-md bg-slate-900 text-white py-2 hover:bg-slate-800">
+                    Save Payment
+                </button>
+            </form>
+        </section>
 
     </div>
 </div>
+
+{{-- ✅ Search Picker Script (vanilla JS, no npm) --}}
+<script>
+(function(){
+    const orders = @json($ordersForPicker ?? []);
+    const input = document.getElementById('orderSearch');
+    const hidden = document.getElementById('order_id');
+    const resultsBox = document.getElementById('orderResults');
+    const list = document.getElementById('orderResultsList');
+
+    const preview = document.getElementById('selectedPreview');
+    const selectedLabel = document.getElementById('selectedLabel');
+    const selectedSub = document.getElementById('selectedSub');
+
+    let filtered = [];
+    let activeIndex = -1;
+
+    function money(n){
+        try {
+            return '₱' + Number(n || 0).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+        } catch(e){
+            return '₱0.00';
+        }
+    }
+
+    function openBox(){
+        resultsBox.classList.remove('hidden');
+    }
+
+    function closeBox(){
+        resultsBox.classList.add('hidden');
+        activeIndex = -1;
+        highlightActive();
+    }
+
+    function highlightActive(){
+        const items = list.querySelectorAll('[data-idx]');
+        items.forEach(el => el.classList.remove('bg-slate-50'));
+        if (activeIndex >= 0 && activeIndex < items.length) {
+            items[activeIndex].classList.add('bg-slate-50');
+            items[activeIndex].scrollIntoView({block:'nearest'});
+        }
+    }
+
+    function render(items){
+        list.innerHTML = '';
+        if (!items.length) {
+            list.innerHTML = `
+                <div class="px-3 py-3 text-sm text-slate-500">
+                    No matches. Try Invoice #, Batch, Order #, or Customer name.
+                </div>
+            `;
+            return;
+        }
+
+        const max = Math.min(items.length, 40);
+        for (let i=0; i<max; i++){
+            const o = items[i];
+            const line1 = o.label;
+            const line2 = [
+                o.invoice_no ? `Invoice: ${o.invoice_no}` : null,
+                o.batch_id ? `BatchID: ${o.batch_id}` : null,
+                o.batch_no ? `BatchNo: ${o.batch_no}` : null,
+                o.customer ? `Customer: ${o.customer}` : null,
+                o.order_no ? `Order#: ${o.order_no}` : `OrderID: ${o.id}`,
+                `Total: ${money(o.total_grand)}`
+            ].filter(Boolean).join(' • ');
+
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.setAttribute('data-idx', i);
+            row.className = 'w-full text-left px-3 py-2 hover:bg-slate-50';
+            row.innerHTML = `
+                <div class="text-sm font-medium text-slate-900 truncate">${line1}</div>
+                <div class="text-[11px] text-slate-500 truncate mt-0.5">${line2}</div>
+            `;
+            row.addEventListener('click', () => pick(i));
+            list.appendChild(row);
+        }
+    }
+
+    function pick(idx){
+        const o = filtered[idx];
+        if (!o) return;
+
+        hidden.value = o.id;
+        input.value = o.invoice_no ? o.invoice_no : (o.order_no ? `Order#${o.order_no}` : `OrderID:${o.id}`);
+
+        selectedLabel.textContent = o.label;
+        selectedSub.textContent = [
+            o.customer ? `Customer: ${o.customer}` : null,
+            o.batch_id ? `BatchID: ${o.batch_id}` : null,
+            o.batch_no ? `BatchNo: ${o.batch_no}` : null,
+            o.order_no ? `Order#: ${o.order_no}` : `OrderID: ${o.id}`,
+            `Total: ${money(o.total_grand)}`
+        ].filter(Boolean).join(' • ');
+
+        preview.classList.remove('hidden');
+        closeBox();
+    }
+
+    function filterNow(){
+        const q = (input.value || '').trim().toLowerCase();
+
+        if (!q) {
+            // show latest 40 by default (already ordered by date in controller)
+            filtered = orders.slice(0, 40);
+            openBox();
+            render(filtered);
+            return;
+        }
+
+        // normalized contains match
+        filtered = orders.filter(o => (o.blob || '').includes(q)).slice(0, 200);
+        openBox();
+        render(filtered);
+    }
+
+    // init with old selected order_id (optional)
+    const oldId = hidden.value;
+    if (oldId) {
+        const found = orders.find(o => String(o.id) === String(oldId));
+        if (found) {
+            filtered = [found];
+            pick(0);
+        }
+    }
+
+    input.addEventListener('focus', () => {
+        filterNow();
+    });
+
+    input.addEventListener('input', () => {
+        // if user edits search, clear previous selection
+        hidden.value = '';
+        preview.classList.add('hidden');
+        filterNow();
+    });
+
+    input.addEventListener('keydown', (e) => {
+        const isOpen = !resultsBox.classList.contains('hidden');
+        const items = list.querySelectorAll('[data-idx]');
+
+        if (!isOpen && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+            filterNow();
+            return;
+        }
+
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            activeIndex = Math.min(activeIndex + 1, items.length - 1);
+            highlightActive();
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            activeIndex = Math.max(activeIndex - 1, 0);
+            highlightActive();
+        } else if (e.key === 'Enter') {
+            if (activeIndex >= 0) {
+                e.preventDefault();
+                pick(activeIndex);
+            }
+        } else if (e.key === 'Escape') {
+            closeBox();
+        }
+    });
+
+    document.addEventListener('click', (e) => {
+        if (!resultsBox.contains(e.target) && e.target !== input) {
+            closeBox();
+        }
+    });
+
+    // on load show top items (optional)
+    // filtered = orders.slice(0, 40); render(filtered);
+
+})();
+</script>
 @endsection

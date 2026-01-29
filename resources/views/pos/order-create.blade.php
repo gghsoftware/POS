@@ -1,4 +1,3 @@
-{{-- resources/views/pos/order-create.blade.php --}}
 @extends('layouts.app')
 
 @section('content')
@@ -122,16 +121,28 @@ let orderIndex  = 0;
 /** ===================== Helpers ===================== */
 function getProduct(pid){ pid = Number(pid); return PRODUCTS.find(p => Number(p.id) === pid) || null; }
 function money(n){ n = Number(n || 0); return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
 function statusBadgeClass(s){
   s = String(s || '').toLowerCase();
   switch (s) {
-    case 'pending':   return 'bg-amber-50 text-amber-700 ring-amber-200';
-    case 'confirmed': return 'bg-blue-50 text-blue-700 ring-blue-200';
-    case 'delivered': return 'bg-emerald-50 text-emerald-700 ring-emerald-200';
-    case 'refunded':  return 'bg-rose-50 text-rose-700 ring-rose-200';
-    case 'canceled':
-    case 'cancelled': return 'bg-gray-100 text-gray-700 ring-gray-300';
-    default:          return 'bg-slate-100 text-slate-700 ring-slate-300';
+    case 'pending':           return 'bg-amber-50 text-amber-700 ring-amber-200';
+    case 'encoded':           return 'bg-amber-50 text-amber-700 ring-amber-200';
+    case 'sent_invoice':      return 'bg-indigo-50 text-indigo-700 ring-indigo-200';
+    case 'for_purchase':      return 'bg-amber-50 text-amber-700 ring-amber-200';
+    case 'purchased':         return 'bg-blue-50 text-blue-700 ring-blue-200';
+    case 'cancelled':         return 'bg-gray-100 text-gray-700 ring-gray-300';
+    case 'ordered':           return 'bg-slate-100 text-slate-700 ring-slate-300';
+    case 'for_shipping_ph':
+    case 'for_shipping_intl':
+    case 'shipped_ph':
+    case 'shipped_intl':      return 'bg-emerald-50 text-emerald-700 ring-emerald-200';
+    case 'boxed':
+    case 'aircargo':
+    case 'sorted_ph':
+    case 'onhand_ph':         return 'bg-blue-50 text-blue-700 ring-blue-200';
+    case 'express_fee':
+    case 'forfeited':         return 'bg-rose-50 text-rose-700 ring-rose-200';
+    default:                  return 'bg-slate-100 text-slate-700 ring-slate-300';
   }
 }
 function paymentBadgeClass(p){
@@ -219,9 +230,22 @@ function addOrderCard() {
         <select name="orders[${idx}][status]" id="status-${idx}"
                 class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mt-2"
                 oninput="reflectHeaderToRows(${idx})">
-          @foreach(['pending','confirmed','delivered','canceled','refunded'] as $st)
-            <option value="{{ $st }}">{{ ucfirst($st) }}</option>
-          @endforeach
+          <option value="encoded">ENCODED</option>
+          <option value="sent_invoice">SENT INVOICE</option>
+          <option value="for_purchase">FOR PURCHASE</option>
+          <option value="purchased">PURCHASED</option>
+          <option value="cancelled">CANCELLED</option>
+          <option value="ordered">ORDERED</option>
+          <option value="for_shipping_ph">FOR SHIPPING PH</option>
+          <option value="for_shipping_intl">FOR SHIPPING INTL</option>
+          <option value="boxed">BOXED</option>
+          <option value="aircargo">AIRCARGO</option>
+          <option value="sorted_ph">SORTED PH</option>
+          <option value="onhand_ph">ONHAND PH</option>
+          <option value="express_fee">EXPRESS FEE</option>
+          <option value="forfeited">FORFEITED</option>
+          <option value="shipped_ph">SHIPPED PH</option>
+          <option value="shipped_intl">SHIPPED INTL</option>
         </select>
       </div>
     </div>
@@ -236,7 +260,7 @@ function addOrderCard() {
       </div>
       <div class="min-w-0">
         <label class="text-sm font-medium text-gray-700">Payment Status (optional)</label>
-        <select name="orders[${idx}][payment_status]" id="paystat-${idx}"
+        <select name="orders[${idx}][payment_status]" id="paystat-${idx}'
                 class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mt-2"
                 oninput="reflectHeaderToRows(${idx})">
           <option value="unpaid">Unpaid</option>
@@ -496,12 +520,12 @@ function reflectHeaderToRows(orderIdx){
     const st = tr.querySelector('.cell-status');
     const ps = tr.querySelector('.cell-paystat');
     if (st) {
-      const cls = statusBadgeClass(status);
+      const cls = statusBadgeClass(statusSel?.value || status.toLowerCase());
       st.className = `cell-status inline-flex items-center justify-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 max-w-[8.5rem] truncate ${cls}`;
       st.textContent = status;
     }
     if (ps) {
-      const pcls = paymentBadgeClass(pay);
+      const pcls = paymentBadgeClass(paySel?.value || pay.toLowerCase());
       ps.className = `cell-paystat inline-flex items-center justify-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 max-w-[10.5rem] truncate ${pcls}`;
       ps.textContent = pay;
     }
