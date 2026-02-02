@@ -95,11 +95,19 @@
         ])
         ->values();
 
-    // Totals safe compute
-    $computedGrand = (float)($order->total_subtotal ?? 0) + (float)($order->total_tax ?? 0) - (float)($order->total_discount ?? 0);
-    $grand = (float)($order->total_grand ?? $computedGrand);
+    // Totals safe compute (prefer consolidated values passed from controller)
+    $subVal  = isset($sub)  ? (float)$sub  : (float)($order->total_subtotal ?? 0);
+    $taxVal  = isset($tax)  ? (float)$tax  : (float)($order->total_tax ?? 0);
+    $discVal = isset($disc) ? (float)$disc : (float)($order->total_discount ?? 0);
+    
+    if (isset($grand)) {
+        $grandVal = (float)$grand;
+    } else {
+        $grandVal = (float)($order->total_grand ?? ($subVal + $taxVal - $discVal));
+    }
+
     $paidVal = (float)($paid ?? 0);
-    $balanceVal = isset($balance) ? (float)$balance : max(0.0, $grand - $paidVal);
+    $balanceVal = isset($balance) ? (float)$balance : max(0.0, $grandVal - $paidVal);
 @endphp
 
 <div class="max-w-7xl mx-auto space-y-6">
@@ -264,20 +272,20 @@
             <dl class="mt-3 space-y-2 text-sm">
                 <div class="flex justify-between">
                     <dt class="text-gray-600">Subtotal</dt>
-                    <dd class="font-medium">{{ $cur }} {{ $fmt($order->total_subtotal ?? 0) }}</dd>
+                    <dd class="font-medium">{{ $cur }} {{ $fmt($subVal) }}</dd>
                 </div>
                 <div class="flex justify-between">
                     <dt class="text-gray-600">Tax</dt>
-                    <dd class="font-medium">{{ $cur }} {{ $fmt($order->total_tax ?? 0) }}</dd>
+                    <dd class="font-medium">{{ $cur }} {{ $fmt($taxVal) }}</dd>
                 </div>
                 <div class="flex justify-between">
                     <dt class="text-gray-600">Discount</dt>
-                    <dd class="font-medium">- {{ $cur }} {{ $fmt($order->total_discount ?? 0) }}</dd>
+                    <dd class="font-medium">- {{ $cur }} {{ $fmt($discVal) }}</dd>
                 </div>
 
                 <div class="flex justify-between border-t pt-2">
                     <dt class="text-gray-900">Grand Total</dt>
-                    <dd class="font-semibold">{{ $cur }} {{ $fmt($grand) }}</dd>
+                    <dd class="font-semibold">{{ $cur }} {{ $fmt($grandVal) }}</dd>
                 </div>
                 <div class="flex justify-between">
                     <dt class="text-gray-600">Paid</dt>

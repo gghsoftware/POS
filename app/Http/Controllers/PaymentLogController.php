@@ -304,6 +304,7 @@ class PaymentLogController extends Controller
             'method'            => ['required', 'string'],
             'payment_method_id' => ['nullable', 'exists:payment_methods,id'],
             'reference'         => ['nullable', 'string', 'max:128'],
+            'comment'           => ['nullable', 'string'],
             'paid_at'           => ['nullable', 'date'],
         ]);
 
@@ -320,6 +321,7 @@ class PaymentLogController extends Controller
                 'method'            => $data['method'],
                 'payment_method_id' => $data['payment_method_id'] ?? null,
                 'reference'         => $data['reference'] ?? null,
+                'comment'           => $data['comment'] ?? null,
                 'status'            => Payment::ST_ENCODED_LOG,
                 'paid_at'           => $data['paid_at'] ?? null,
             ]);

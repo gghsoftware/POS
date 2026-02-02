@@ -15,7 +15,7 @@
                         <option value="">Select an order</option>
 
                         @foreach ($orders as $order)
-                            <option value="{{ $order->order_id }}">
+                            <option value="{{ $order->order_id }}" {{ (isset($selectedOrderId) && $selectedOrderId == $order->order_id) ? 'selected' : '' }}>
                                 {{ $order->order_no }} - {{ $order->customer_display_name ?? $order->customer_name ?? 'N/A' }}
                             </option>
                         @endforeach

@@ -61,6 +61,7 @@ class Order extends Model
 
     // ----- Payment status constants (stored on orders.payment_status) -----
     public const PAY_UNPAID             = 'unpaid';
+    public const PAY_PARTIAL            = 'partial';
     public const PAY_PAID               = 'paid';
     public const PAY_AUTHORIZED         = 'authorized';
     public const PAY_PARTIALLY_REFUNDED = 'partially_refunded';
@@ -87,7 +88,7 @@ class Order extends Model
             return $value;
         }
 
-        return $this->customer->full_name ?? null;
+        return $this->customer?->full_name ?? null;
     }
 
     public function getCustomerPhoneAttribute($value)
@@ -96,7 +97,7 @@ class Order extends Model
             return $value;
         }
 
-        return $this->customer->phone ?? null;
+        return $this->customer?->phone ?? null;
     }
 
     public function seller()
@@ -234,8 +235,11 @@ class Order extends Model
         if ($totalDue > 0 && $netPaid >= ($totalDue - 0.01)) {
             // fully paid (allow tiny rounding diff)
             $newStatus = self::PAY_PAID;
+        } elseif ($netPaid > 0) {
+            // partial payment
+            $newStatus = self::PAY_PARTIAL;
         } else {
-            // includes 0 and partial → still considered unpaid
+            // includes 0 → still considered unpaid
             $newStatus = self::PAY_UNPAID;
         }
 

@@ -126,6 +126,7 @@
                         <th class="px-3 py-2">Batch</th>
                         <th class="px-3 py-2">Date</th>
                         <th class="px-3 py-2">Customer</th>
+                        <th class="px-3 py-2">Email</th>
                         <th class="px-3 py-2">Product</th>
                         <th class="px-3 py-2">Store</th>
                         <th class="px-3 py-2 text-right">FP ({{ $cur }})</th>
@@ -188,7 +189,12 @@
                                 {{ $row->name ?? '—' }}
                             </td>
                             <td class="px-3 py-2 align-top text-[11px]">
-                                {{ $row->product_name ?? '—' }}
+                                {{ $row->customer_email ?? '—' }}
+                            </td>
+                            <td class="px-3 py-2 align-top text-[11px]">
+                                <div class="line-clamp-2" title="{{ $row->product_name }}">
+                                    {{ $row->product_name ?? '—' }}
+                                </div>
                             </td>
                             <td class="px-3 py-2 align-top text-[11px]">
                                 {{ $row->store ?? '—' }}

@@ -17,19 +17,55 @@ class ShippingController extends Controller
     /**
      * Display the shipping orders.
      */
-    public function index()
+    public function index(Request $request)
     {
-        $shippings = Shipping::query()
-            ->leftJoin('orders as o', 'o.order_id', '=', 'shipping.order_id')
-            ->leftJoin('users as cust', 'cust.user_id', '=', 'o.customer_id')
-            ->select([
-                'shipping.*',
-                'o.order_no as order_no',
-                'o.order_date as order_date',
+        $query = DB::table('orders as o')
+            ->leftJoin('shipping', 'shipping.order_id', '=', 'o.order_id')
+            ->leftJoin('users as cust', 'cust.user_id', '=', 'o.customer_id');
+
+        // Include row IF:
+        // 1. It has a shipping record
+        // 2. OR the order status is 'SORTED PH' or 'SORTED INTERNATIONAL' (and no shipping record yet)
+        $query->where(function($q) {
+            $q->whereNotNull('shipping.id')
+              ->orWhereIn('o.status', [
+                  'sorted_ph', 'sorted_international', 'sorted_intl',
+                  'SORTED PH', 'SORTED INTERNATIONAL'
+              ]);
+        });
+
+        // Apply Filters
+        if ($request->filled('shipping_method')) {
+            $query->where('shipping.shipping_method', $request->input('shipping_method'));
+        }
+
+        if ($request->filled('status')) {
+            $status = $request->input('status');
+            // If filtering by 'pending', we might want to include the SORTED orders as they are effectively pending
+            if ($status === 'pending') {
+                $query->where(function($q) {
+                    $q->where('shipping.shipping_status', 'pending')
+                      ->orWhereNull('shipping.shipping_status');
+                });
+            } else {
+                $query->where('shipping.shipping_status', $status);
+            }
+        }
+
+        $shippings = $query->select([
+                'shipping.id as id',
+                'shipping.shipping_method',
+                'shipping.shipping_status',
+                'o.total_grand', // Use order's grand total
+                'shipping.created_at as shipping_created_at',
+                'o.order_id',
+                'o.order_no',
+                'o.order_date',
+                'o.status as order_status',
                 DB::raw("COALESCE(cust.full_name, o.customer_name) as customer_display_name"),
                 DB::raw("COALESCE(cust.phone, o.customer_phone) as customer_display_phone"),
             ])
-            ->orderByDesc('shipping.created_at')
+            ->orderBy(DB::raw("COALESCE(shipping.created_at, o.order_date)"), 'desc')
             ->paginate(10);
 
         return view('shipping.index', compact('shippings'));
@@ -38,8 +74,10 @@ class ShippingController extends Controller
     /**
      * Show the form for creating a new shipping order.
      */
-    public function create()
+    public function create(Request $request)
     {
+        $selectedOrderId = $request->input('order_id');
+
         $orders = Order::query()
             ->leftJoin('users as cust', 'cust.user_id', '=', 'orders.customer_id')
             ->select([
@@ -51,7 +89,7 @@ class ShippingController extends Controller
             ->orderByDesc('orders.order_date')
             ->get();
 
-        return view('shipping.create', compact('orders'));
+        return view('shipping.create', compact('orders', 'selectedOrderId'));
     }
 
     /**

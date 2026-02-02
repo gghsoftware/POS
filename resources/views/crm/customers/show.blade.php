@@ -133,7 +133,7 @@
             </thead>
 
             <tbody class="divide-y divide-gray-100">
-              @forelse ($customer->orders as $o)
+              @forelse ($orders as $o)
                 <tr class="hover:bg-gray-50/50">
                   <td class="px-3 py-2 font-semibold text-gray-900">{{ $o->order_no }}</td>
                   <td class="px-3 py-2 text-gray-700">{{ optional($o->order_date)->timezone('Asia/Manila')->format('Y-m-d H:i') }}</td>

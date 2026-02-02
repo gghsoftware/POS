@@ -181,8 +181,14 @@ class OrderController extends Controller
     /* ============================================================
      | Schema meta helpers (required columns defaults)
      |============================================================ */
+    private $metaCache = [];
+
     protected function tableColumnsMeta(string $table): array
     {
+        if (isset($this->metaCache[$table])) {
+            return $this->metaCache[$table];
+        }
+
         try {
             $dbName = DB::getDatabaseName();
             $rows = DB::select(
@@ -203,6 +209,7 @@ class OrderController extends Controller
                     'extra'    => strtolower((string) ($r->extra ?? '')),
                 ];
             }
+            $this->metaCache[$table] = $meta;
             return $meta;
         } catch (\Throwable $e) {
             return [];
@@ -362,20 +369,32 @@ class OrderController extends Controller
     /* ============================================================
      | Product helpers for import (resolve or create by SKU)
      |============================================================ */
-    protected function findOrCreateProductBySku(string $sku, array $line = []): ?int
+    protected function findOrCreateProductBySku(string $sku, array $line = [], array $cachedCols = [], ?string $cachedFpCol = null, array &$productCache = []): ?int
     {
         $sku = trim((string) $this->cleanUtf8($sku));
         if ($sku === '') return null;
+
+        if (isset($productCache[$sku])) {
+            return (int) $productCache[$sku];
+        }
 
         $prod = $this->productColumns();
         if (!$prod['has'] || !$prod['pk']) return null;
 
         $pk = $prod['pk'];
 
-        if (!Schema::hasColumn('products', 'sku')) return null;
+        // Use cached columns if available
+        $cols = $cachedCols ?: (Schema::hasTable('products') ? Schema::getColumnListing('products') : []);
+        $hasCol = fn($c) => in_array($c, $cols);
 
+        if (!$hasCol('sku')) return null;
+
+        // Check DB if not in cache (though cache should be authoritative if pre-fetched)
         $existing = DB::table('products')->where('sku', $sku)->select($pk . ' as id')->first();
-        if ($existing) return (int) $existing->id;
+        if ($existing) {
+            $productCache[$sku] = (int) $existing->id;
+            return (int) $existing->id;
+        }
 
         $line = $this->cleanUtf8Deep($line);
 
@@ -383,38 +402,38 @@ class OrderController extends Controller
         $data['sku'] = $sku;
 
         $labelCol = $prod['labelCol'] ?: null;
-        if ($labelCol && Schema::hasColumn('products', $labelCol)) {
+        if ($labelCol && $hasCol($labelCol)) {
             if ($labelCol !== 'sku') {
                 $data[$labelCol] = $line['product_name'] ?? $line['name'] ?? $sku;
             }
-        } elseif (Schema::hasColumn('products', 'name')) {
+        } elseif ($hasCol('name')) {
             $data['name'] = $line['product_name'] ?? $line['name'] ?? $sku;
         }
 
-        if (Schema::hasColumn('products', 'price')) {
+        if ($hasCol('price')) {
             $p = $this->toNumber($line['unit_price'] ?? null);
             $data['price'] = ($p !== null && $p >= 0) ? (float) $p : 0;
         }
 
         // set FP/cost column if exists (supports fp/cost variants)
-        $fpCol = $this->productFpColumn();
-        if ($fpCol) {
+        $fpCol = $cachedFpCol ?: $this->productFpColumn();
+        if ($fpCol && $hasCol($fpCol)) {
             $f = $this->toNumber($line['unit_fp'] ?? null);
             $data[$fpCol] = ($f !== null && $f > 0) ? (float) $f : 0.0;
         }
 
-        if (Schema::hasColumn('products', 'is_active')) $data['is_active'] = 1;
-        if (Schema::hasColumn('products', 'active')) $data['active'] = 1;
+        if ($hasCol('is_active')) $data['is_active'] = 1;
+        if ($hasCol('active')) $data['active'] = 1;
 
         $now = now();
-        if (Schema::hasColumn('products', 'created_at')) $data['created_at'] = $now;
-        if (Schema::hasColumn('products', 'updated_at')) $data['updated_at'] = $now;
+        if ($hasCol('created_at')) $data['created_at'] = $now;
+        if ($hasCol('updated_at')) $data['updated_at'] = $now;
 
         $data = $this->fillRequiredDefaults('products', $data);
 
         $filtered = [];
         foreach ($data as $col => $val) {
-            if (Schema::hasColumn('products', $col)) $filtered[$col] = $val;
+            if ($hasCol($col)) $filtered[$col] = $val;
         }
 
         if (!$filtered) return null;
@@ -422,7 +441,11 @@ class OrderController extends Controller
         DB::table('products')->insert($filtered);
 
         $row = DB::table('products')->where('sku', $sku)->select($pk . ' as id')->first();
-        return $row ? (int) $row->id : null;
+        $newId = $row ? (int) $row->id : null;
+        if ($newId) {
+             $productCache[$sku] = $newId;
+        }
+        return $newId;
     }
 
     /** =========================
@@ -483,8 +506,8 @@ class OrderController extends Controller
             ? $this->inventoryFpColumn($invTable)
             : null;
 
-        $q = DB::table('order_items as oi')
-            ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
+        $q = DB::table('orders as o')
+            ->leftJoin('order_items as oi', 'o.order_id', '=', 'oi.order_id')
             ->leftJoin('invoices as inv', 'inv.order_id', '=', 'o.order_id')
             ->leftJoin('products as p', "p.$prodPk", '=', 'oi.product_id')
             ->leftJoin('users as seller', "seller.$userPk", '=', 'o.seller_id')
@@ -516,31 +539,36 @@ class OrderController extends Controller
 
         $priceExpr = $oiHasUnitPrice ? "COALESCE(oi.unit_price,0)" : "0";
 
-        $q->selectRaw("
-            $pageExpr as page,
-            COALESCE($sellerExpr, $orderSellerNameExpr) as seller,
-            $batchExpr as batch_no,
-            o.order_date as date_at,
-            COALESCE($custExpr, o.customer_name) as name,
-            COALESCE(oi.product_name_snapshot, $prodNameExpr) as product_name,
-            COALESCE($storeNameExpr, $orderStoreNameExpr) as store,
-            oi.quantity as quantity,
-            $fpExpr as fp,
-            $priceExpr as price,
-            ($priceExpr - $fpExpr) as markup,
-            o.status as status,
-            o.payment_status as payment_status,
-            COALESCE($prodCommentsExpr, o.notes) as comments,
-            o.order_id as order_id,
-            inv.invoice_id as invoice_id,
-            inv.invoice_no as invoice_no
-        ")
-            ->orderByDesc('o.order_date')
-            ->orderBy('o.order_id');
+        $custEmailExpr = (Schema::hasTable('users') && Schema::hasColumn('users', 'email')) ? 'cust.email' : 'NULL';
+        $orderEmailExpr = Schema::hasColumn('orders', 'customer_email') ? 'o.customer_email' : 'NULL';
 
-        if (Schema::hasColumn('order_items', 'order_item_id')) {
-            $q->orderBy('oi.order_item_id');
-        }
+        $q->selectRaw("
+            MAX($pageExpr) as page,
+            MAX(COALESCE($sellerExpr, $orderSellerNameExpr)) as seller,
+            $batchExpr as batch_no,
+            MAX(o.order_date) as date_at,
+            COALESCE($custExpr, o.customer_name) as name,
+            COALESCE($orderEmailExpr, $custEmailExpr) as customer_email,
+            GROUP_CONCAT(DISTINCT COALESCE(oi.product_name_snapshot, $prodNameExpr) SEPARATOR ', ') as product_name,
+            MAX(COALESCE($storeNameExpr, $orderStoreNameExpr)) as store,
+            SUM(oi.quantity) as quantity,
+            SUM($fpExpr) as fp,
+            SUM($priceExpr) as price,
+            SUM($priceExpr - $fpExpr) as markup,
+            MAX(o.status) as status,
+            MAX(o.payment_status) as payment_status,
+            GROUP_CONCAT(DISTINCT COALESCE($prodCommentsExpr, o.notes) SEPARATOR '; ') as comments,
+            MIN(o.order_id) as order_id,
+            MAX(inv.invoice_id) as invoice_id,
+            MAX(inv.invoice_no) as invoice_no
+        ")
+            ->groupByRaw("
+                $batchExpr,
+                DATE(CONVERT_TZ(o.order_date, '+00:00', '+08:00')),
+                COALESCE($custExpr, o.customer_name),
+                COALESCE($orderEmailExpr, $custEmailExpr)
+            ")
+            ->orderByDesc(DB::raw('MAX(o.order_date)'));
 
         $term = trim((string) $this->cleanUtf8($request->query('q', '')));
         if ($term !== '') {
@@ -555,6 +583,9 @@ class OrderController extends Controller
                     ->orWhere('o.payment_status', 'like', $like)
                     ->orWhere('o.notes', 'like', $like)
                     ->orWhere('inv.invoice_no', 'like', $like);
+
+                if (Schema::hasColumn('orders', 'customer_email')) $w->orWhere('o.customer_email', 'like', $like);
+                if (Schema::hasTable('users') && Schema::hasColumn('users', 'email')) $w->orWhere('cust.email', 'like', $like);
 
                 if (Schema::hasTable('products') && Schema::hasColumn('products', 'name')) $w->orWhere('p.name', 'like', $like);
                 if (Schema::hasTable('stores') && Schema::hasColumn('stores', 'name')) $w->orWhere('st.name', 'like', $like);
@@ -574,6 +605,7 @@ class OrderController extends Controller
             'Batch No.',
             'Date',
             'Name',
+            'Email',
             'Product',
             'STORE',
             'FP (₱)',
@@ -677,6 +709,7 @@ class OrderController extends Controller
             'products'  => $products,
             'nowLocal'  => $nowLocal,
             'pageTitle' => 'New Order',
+            'STATUSES'  => Order::STATUSES,
         ]);
     }
 
@@ -696,6 +729,7 @@ class OrderController extends Controller
             'order_date'     => ['nullable', 'date'],
             'customer_id'    => ['nullable', 'integer', Rule::exists('users', $userPk)],
             'customer_name'  => ['nullable', 'string', 'max:120'],
+            'customer_email' => ['nullable', 'string', 'email', 'max:120'],
             'customer_phone' => ['nullable', 'string', 'max:40'],
             'seller_id'      => ['nullable', 'integer', Rule::exists('users', $userPk)],
             'store_id'       => ['nullable', 'integer', Rule::exists('stores', $storePk)],
@@ -712,6 +746,7 @@ class OrderController extends Controller
 
         // UTF-8 sanitize string fields
         $data['customer_name']  = $this->cleanUtf8($data['customer_name'] ?? null);
+        $data['customer_email'] = $this->cleanUtf8($data['customer_email'] ?? null);
         $data['customer_phone'] = $this->cleanUtf8($data['customer_phone'] ?? null);
         $data['notes']          = $this->cleanUtf8($data['notes'] ?? null);
 
@@ -729,7 +764,7 @@ class OrderController extends Controller
         });
         $grandTotal = $subtotal;
 
-        $orderId = DB::table('orders')->insertGetId([
+        $orderData = [
             'order_date'     => $orderDateUtc,
             'customer_id'    => $data['customer_id'] ?? null,
             'customer_name'  => $data['customer_name'] ?? null,
@@ -743,7 +778,13 @@ class OrderController extends Controller
             'total_discount' => 0,
             'total_grand'    => round($grandTotal, 2),
             'notes'          => $data['notes'] ?? null,
-        ]);
+        ];
+
+        if (Schema::hasColumn('orders', 'customer_email')) {
+            $orderData['customer_email'] = $data['customer_email'] ?? null;
+        }
+
+        $orderId = DB::table('orders')->insertGetId($orderData);
 
         // Generate order_no like importer
         $manila  = Carbon::parse($orderDateUtc, 'UTC')->timezone($tz)->format('Ymd');
@@ -760,6 +801,7 @@ class OrderController extends Controller
                 'order_date'     => $orderDateUtc,
                 'customer_id'    => $data['customer_id'] ?? null,
                 'customer_name'  => $data['customer_name'] ?? null,
+                'customer_email' => $data['customer_email'] ?? null,
                 'customer_phone' => $data['customer_phone'] ?? null,
                 'seller_id'      => $data['seller_id'] ?? null,
                 'store_id'       => $data['store_id'] ?? null,
@@ -805,318 +847,413 @@ class OrderController extends Controller
      *  SHOW (full order details)
      *  ========================= */
     public function show(Order $order)
-    {
-        $tz = 'Asia/Manila';
-        $dash = '—';
+{
+    $tz = 'Asia/Manila';
+    $dash = '—';
 
-        /* -----------------------------
-         * Detect primary keys & columns
-         * ----------------------------- */
-        $usersPk = Schema::hasTable('users')
-            ? (Schema::hasColumn('users', 'user_id') ? 'user_id' : (Schema::hasColumn('users', 'id') ? 'id' : null))
-            : null;
+    /* -----------------------------
+     * Detect primary keys & columns
+     * ----------------------------- */
+    $usersPk = Schema::hasTable('users')
+        ? (Schema::hasColumn('users', 'user_id') ? 'user_id' : (Schema::hasColumn('users', 'id') ? 'id' : null))
+        : null;
 
-        $storesPk = Schema::hasTable('stores')
-            ? (Schema::hasColumn('stores', 'store_id') ? 'store_id' : (Schema::hasColumn('stores', 'id') ? 'id' : null))
-            : null;
+    $storesPk = Schema::hasTable('stores')
+        ? (Schema::hasColumn('stores', 'store_id') ? 'store_id' : (Schema::hasColumn('stores', 'id') ? 'id' : null))
+        : null;
 
-        $hasOrdersCustomerEmail = Schema::hasTable('orders') && Schema::hasColumn('orders', 'customer_email');
-        $hasOrdersSellerId      = Schema::hasTable('orders') && Schema::hasColumn('orders', 'seller_id');
-        $hasOrdersStoreId       = Schema::hasTable('orders') && Schema::hasColumn('orders', 'store_id');
+    $hasOrdersCustomerEmail = Schema::hasTable('orders') && Schema::hasColumn('orders', 'customer_email');
+    $hasOrdersSellerId      = Schema::hasTable('orders') && Schema::hasColumn('orders', 'seller_id');
+    $hasOrdersStoreId       = Schema::hasTable('orders') && Schema::hasColumn('orders', 'store_id');
 
-        $hasUsersEmail = Schema::hasTable('users') && Schema::hasColumn('users', 'email');
-        $hasUsersPhone = Schema::hasTable('users') && Schema::hasColumn('users', 'phone');
+    $hasUsersEmail = Schema::hasTable('users') && Schema::hasColumn('users', 'email');
+    $hasUsersPhone = Schema::hasTable('users') && Schema::hasColumn('users', 'phone');
 
-        // Best label for users: full_name > name > null
-        $custLabelExpr = 'NULL';
-        $sellerLabelExpr = 'NULL';
-        if (Schema::hasTable('users')) {
-            $parts = [];
-            if (Schema::hasColumn('users', 'full_name')) $parts[] = "NULLIF(cust.full_name,'')";
-            if (Schema::hasColumn('users', 'name'))      $parts[] = "NULLIF(cust.name,'')";
-            if ($parts) $custLabelExpr = "COALESCE(" . implode(',', $parts) . ")";
+    // Best label for users: full_name > name > null
+    $custLabelExpr = 'NULL';
+    $sellerLabelExpr = 'NULL';
+    if (Schema::hasTable('users')) {
+        $parts = [];
+        if (Schema::hasColumn('users', 'full_name')) $parts[] = "NULLIF(cust.full_name,'')";
+        if (Schema::hasColumn('users', 'name'))      $parts[] = "NULLIF(cust.name,'')";
+        if ($parts) $custLabelExpr = "COALESCE(" . implode(',', $parts) . ")";
 
-            $parts2 = [];
-            if (Schema::hasColumn('users', 'full_name')) $parts2[] = "NULLIF(seller.full_name,'')";
-            if (Schema::hasColumn('users', 'name'))      $parts2[] = "NULLIF(seller.name,'')";
-            if ($parts2) $sellerLabelExpr = "COALESCE(" . implode(',', $parts2) . ")";
+        $parts2 = [];
+        if (Schema::hasColumn('users', 'full_name')) $parts2[] = "NULLIF(seller.full_name,'')";
+        if (Schema::hasColumn('users', 'name'))      $parts2[] = "NULLIF(seller.name,'')";
+        if ($parts2) $sellerLabelExpr = "COALESCE(" . implode(',', $parts2) . ")";
+    }
+
+    // Store label
+    $storeLabelExpr = 'NULL';
+    if (Schema::hasTable('stores')) {
+        if (Schema::hasColumn('stores', 'name')) {
+            $storeLabelExpr = "NULLIF(st.name,'')";
+        } elseif ($storesPk) {
+            $storeLabelExpr = "st.$storesPk";
         }
+    }
 
-        // Store label
-        $storeLabelExpr = 'NULL';
-        if (Schema::hasTable('stores')) {
-            if (Schema::hasColumn('stores', 'name')) {
-                $storeLabelExpr = "NULLIF(st.name,'')";
-            } elseif ($storesPk) {
-                $storeLabelExpr = "st.$storesPk";
-            }
-        }
+    /* -----------------------------
+     * Load header with safe joins (based on the single "anchor" order)
+     * ----------------------------- */
+    $headerQ = DB::table('orders as o');
 
-        /* -----------------------------
-         * Load header with safe joins
-         * ----------------------------- */
-        $headerQ = DB::table('orders as o');
+    if ($usersPk) {
+        $headerQ->leftJoin('users as cust', "cust.$usersPk", '=', 'o.customer_id');
 
-        if ($usersPk) {
-            $headerQ->leftJoin('users as cust', "cust.$usersPk", '=', 'o.customer_id');
-
-            if ($hasOrdersSellerId) {
-                $headerQ->leftJoin('users as seller', "seller.$usersPk", '=', 'o.seller_id');
-            } else {
-                $headerQ->leftJoin('users as seller', DB::raw('1'), '=', DB::raw('0'));
-            }
+        if ($hasOrdersSellerId) {
+            $headerQ->leftJoin('users as seller', "seller.$usersPk", '=', 'o.seller_id');
         } else {
-            $headerQ->leftJoin('users as cust', DB::raw('1'), '=', DB::raw('0'));
             $headerQ->leftJoin('users as seller', DB::raw('1'), '=', DB::raw('0'));
         }
+    } else {
+        $headerQ->leftJoin('users as cust', DB::raw('1'), '=', DB::raw('0'));
+        $headerQ->leftJoin('users as seller', DB::raw('1'), '=', DB::raw('0'));
+    }
 
-        if ($storesPk && $hasOrdersStoreId) {
-            $headerQ->leftJoin('stores as st', "st.$storesPk", '=', 'o.store_id');
-        } else {
-            $headerQ->leftJoin('stores as st', DB::raw('1'), '=', DB::raw('0'));
-        }
+    if ($storesPk && $hasOrdersStoreId) {
+        $headerQ->leftJoin('stores as st', "st.$storesPk", '=', 'o.store_id');
+    } else {
+        $headerQ->leftJoin('stores as st', DB::raw('1'), '=', DB::raw('0'));
+    }
 
-        $header = $headerQ
-            ->where('o.order_id', $order->order_id)
-            ->selectRaw("
-                o.*,
+    $header = $headerQ
+        ->where('o.order_id', $order->order_id)
+        ->selectRaw("
+            o.*,
 
-                COALESCE($custLabelExpr, NULLIF(o.customer_name,'')) as customer_label,
+            COALESCE($custLabelExpr, NULLIF(o.customer_name,'')) as customer_label,
 
-                " . ($hasOrdersCustomerEmail ? "NULLIF(o.customer_email,'') as customer_email_order," : "NULL as customer_email_order,") . "
-                " . ($hasUsersEmail ? "NULLIF(cust.email,'') as customer_email_user," : "NULL as customer_email_user,") . "
-                " . ($hasUsersPhone ? "NULLIF(cust.phone,'') as customer_phone_user," : "NULL as customer_phone_user,") . "
+            " . ($hasOrdersCustomerEmail ? "NULLIF(o.customer_email,'') as customer_email_order," : "NULL as customer_email_order,") . "
+            " . ($hasUsersEmail ? "NULLIF(cust.email,'') as customer_email_user," : "NULL as customer_email_user,") . "
+            " . ($hasUsersPhone ? "NULLIF(cust.phone,'') as customer_phone_user," : "NULL as customer_phone_user,") . "
 
-                " . ($hasOrdersSellerId ? "COALESCE($sellerLabelExpr, NULLIF(o.seller_name,'')) as seller_label," : "NULL as seller_label,") . "
-                " . ($hasUsersEmail ? "NULLIF(seller.email,'') as seller_email," : "NULL as seller_email,") . "
-                " . ($hasUsersPhone ? "NULLIF(seller.phone,'') as seller_phone," : "NULL as seller_phone,") . "
+            " . ($hasOrdersSellerId ? "COALESCE($sellerLabelExpr, NULLIF(o.seller_name,'')) as seller_label," : "NULL as seller_label,") . "
+            " . ($hasUsersEmail ? "NULLIF(seller.email,'') as seller_email," : "NULL as seller_email,") . "
+            " . ($hasUsersPhone ? "NULLIF(seller.phone,'') as seller_phone," : "NULL as seller_phone,") . "
 
-                COALESCE($storeLabelExpr, NULLIF(o.store_name,'')) as store_label
-            ")
-            ->first();
+            COALESCE($storeLabelExpr, NULLIF(o.store_name,'')) as store_label
+        ")
+        ->first();
 
-        // Fallback to the injected model if header query failed (should not)
-        if (!$header) {
-            $header = (object) $order->toArray();
-            $header->customer_label = $order->customer_name ?? $dash;
-            $header->customer_email_order = $hasOrdersCustomerEmail ? ($order->customer_email ?? null) : null;
-            $header->customer_email_user = null;
-            $header->customer_phone_user = null;
-            $header->seller_label = null;
-            $header->seller_email = null;
-            $header->seller_phone = null;
-            $header->store_label = null;
-        }
+    if (!$header) {
+        $header = (object) $order->toArray();
+        $header->customer_label = $order->customer_name ?? $dash;
+        $header->customer_email_order = $hasOrdersCustomerEmail ? ($order->customer_email ?? null) : null;
+        $header->customer_email_user = null;
+        $header->customer_phone_user = null;
+        $header->seller_label = null;
+        $header->seller_email = null;
+        $header->seller_phone = null;
+        $header->store_label = null;
+    }
 
-        /* -----------------------------
-         * Build customer/seller/store objects for blade
-         * ----------------------------- */
-        $customerEmail = $header->customer_email_order ?? null;
-        if (!$customerEmail) $customerEmail = $header->customer_email_user ?? null;
+    /* -----------------------------
+     * Build customer/seller/store objects for blade
+     * ----------------------------- */
+    $customerEmail = $header->customer_email_order ?? null;
+    if (!$customerEmail) $customerEmail = $header->customer_email_user ?? null;
 
-        $customer = (object) [
-            'id'    => $header->customer_id ?? null,
-            'label' => $header->customer_label ?? ($order->customer_name ?? $dash),
-            'email' => $customerEmail,
-            'phone' => $header->customer_phone_user ?? ($order->customer_phone ?? null),
-        ];
+    $customer = (object) [
+        'id'    => $header->customer_id ?? null,
+        'label' => $header->customer_label ?? ($order->customer_name ?? $dash),
+        'email' => $customerEmail,
+        'phone' => $header->customer_phone_user ?? ($order->customer_phone ?? null),
+    ];
 
-        $seller = (object) [
-            'id'    => $header->seller_id ?? null,
-            'label' => $header->seller_label ?? $dash,
-            'email' => $header->seller_email ?? null,
-            'phone' => $header->seller_phone ?? null,
-        ];
+    $seller = (object) [
+        'id'    => $header->seller_id ?? null,
+        'label' => $header->seller_label ?? $dash,
+        'email' => $header->seller_email ?? null,
+        'phone' => $header->seller_phone ?? null,
+    ];
 
-        $store = (object) [
-            'id'    => $header->store_id ?? null,
-            'label' => $header->store_label ?? $dash,
-        ];
+    $store = (object) [
+        'id'    => $header->store_id ?? null,
+        'label' => $header->store_label ?? $dash,
+    ];
 
-        /* -----------------------------
-         * Products metadata (PK + label)
-         * ----------------------------- */
-        $productsHas = Schema::hasTable('products');
-        $productPk = $productsHas
-            ? (Schema::hasColumn('products', 'product_id') ? 'product_id' : (Schema::hasColumn('products', 'id') ? 'id' : null))
-            : null;
+    /* -----------------------------
+     * Compute scope: same customer + same Manila day
+     * ----------------------------- */
+    $local = Carbon::parse($order->order_date ?? now('UTC'), 'UTC')->timezone($tz);
+    $dayStartUtc = $local->copy()->startOfDay()->timezone('UTC');
+    $dayEndUtc   = $local->copy()->endOfDay()->timezone('UTC');
 
-        $productLabelCol = null;
-        if ($productsHas) {
-            foreach (['product_name', 'name', 'title', 'label', 'sku'] as $c) {
-                if (Schema::hasColumn('products', $c)) {
-                    $productLabelCol = $c;
-                    break;
-                }
-            }
-        }
-        $productNameExpr = ($productsHas && $productLabelCol) ? "p.$productLabelCol" : "NULL";
+    $scopeOrdersQ = DB::table('orders as o')
+        ->whereBetween('o.order_date', [$dayStartUtc, $dayEndUtc]);
 
-        $pageExpr  = ($productsHas && Schema::hasColumn('products', 'page')) ? "p.page" : "NULL";
-        $batchExpr = ($productsHas && Schema::hasColumn('products', 'batch_no')) ? "p.batch_no" : "NULL";
+    if (!empty($order->customer_id)) {
+        $scopeOrdersQ->where('o.customer_id', $order->customer_id);
+    } elseif ($hasOrdersCustomerEmail && !empty($customerEmail)) {
+        $scopeOrdersQ->where('o.customer_email', $customerEmail);
+    } else {
+        $scopeOrdersQ->where('o.customer_name', $order->customer_name);
+    }
 
-        /* -----------------------------
-         * Unit FP detection
-         * priority: order_items.unit_fp > inventory (store+product) > products fp/cost > 0
-         * ----------------------------- */
-        $orderItemsHasUnitFp    = Schema::hasTable('order_items') && Schema::hasColumn('order_items', 'unit_fp');
-        $orderItemsHasUnitPrice = Schema::hasTable('order_items') && Schema::hasColumn('order_items', 'unit_price');
+    // -----------------------------
+    // NEW: Batch Filter (Strict)
+    // -----------------------------
+    // 1. Order-level batch_id (if exists)
+    if (Schema::hasColumn('orders', 'batch_id') && !empty($order->batch_id)) {
+        $scopeOrdersQ->where('o.batch_id', $order->batch_id);
+    }
 
-        $prodFpCol = null;
-        if ($productsHas) {
-            foreach (['fp', 'unit_fp', 'cost', 'cost_price', 'purchase_price', 'supplier_price', 'base_cost'] as $c) {
-                if (Schema::hasColumn('products', $c)) { $prodFpCol = $c; break; }
-            }
-        }
-        $prodFpExpr = ($productsHas && $prodFpCol) ? "NULLIF(p.$prodFpCol,0)" : "NULL";
-
-        $invHas = Schema::hasTable('inventory');
-        $invFpCol = null;
-        if ($invHas) {
-            foreach (['fp', 'unit_fp', 'cost', 'cost_price', 'purchase_price', 'supplier_price', 'base_cost'] as $c) {
-                if (Schema::hasColumn('inventory', $c)) { $invFpCol = $c; break; }
-            }
-        }
-
-        $canJoinInventory = $invHas
-            && $invFpCol
-            && Schema::hasColumn('inventory', 'store_id')
-            && Schema::hasColumn('inventory', 'product_id')
-            && !empty($order->store_id);
-
-        /* -----------------------------
-         * Build itemsDetailed
-         * ----------------------------- */
-        $itemsQ = DB::table('order_items as oi');
-
-        if ($productsHas && $productPk) {
-            $itemsQ->leftJoin('products as p', "p.$productPk", '=', 'oi.product_id');
-        } else {
-            $itemsQ->leftJoin('products as p', DB::raw('1'), '=', DB::raw('0'));
-        }
-
-        $hasInvJoin = false;
-        if ($canJoinInventory) {
-            $storeId = (int) $order->store_id;
-
-            $invAgg = DB::table('inventory as inv')
-                ->selectRaw("inv.product_id, MAX(COALESCE(inv.$invFpCol,0)) as inv_fp")
-                ->where('inv.store_id', $storeId)
-                ->groupBy('inv.product_id');
-
-            $itemsQ->leftJoinSub($invAgg, 'invfp', function ($j) {
-                $j->on('invfp.product_id', '=', 'oi.product_id');
-            });
-
-            $hasInvJoin = true;
-        }
-
-        $oiFpExpr   = $orderItemsHasUnitFp ? "NULLIF(oi.unit_fp,0)" : "NULL";
-        $invFpExpr  = $hasInvJoin ? "NULLIF(invfp.inv_fp,0)" : "NULL";
-        $fpExpr     = "COALESCE($oiFpExpr, $invFpExpr, $prodFpExpr, 0)";
-
-        $priceExpr  = $orderItemsHasUnitPrice ? "COALESCE(oi.unit_price,0)" : "0";
-
-        $itemsDetailed = $itemsQ
+    // 2. Product-level batch_no (Strict Match)
+    if (Schema::hasTable('products') && Schema::hasColumn('products', 'batch_no')) {
+        // Get batches for THIS order
+        $currentBatches = DB::table('order_items as oi')
+            ->join('products as p', 'p.product_id', '=', 'oi.product_id')
             ->where('oi.order_id', $order->order_id)
-            ->selectRaw("
-                $pageExpr as page,
-                $batchExpr as batch_no,
-                COALESCE(oi.product_name_snapshot, $productNameExpr) as product_name,
-                oi.quantity,
-                $fpExpr as unit_fp,
-                $priceExpr as unit_price,
-                ($priceExpr * oi.quantity) as amount,
-                ($priceExpr - $fpExpr) as markup_unit,
-                (($priceExpr - $fpExpr) * oi.quantity) as markup_total
-            ")
-            ->orderBy('oi.order_item_id')
-            ->get();
+            ->whereNotNull('p.batch_no')
+            ->where('p.batch_no', '!=', '')
+            ->distinct()
+            ->pluck('p.batch_no')
+            ->toArray();
 
-        /* -----------------------------
-         * Payments + totals
-         * ----------------------------- */
-        $payments = Payment::query()
-            ->where('order_id', $order->order_id)
-            ->orderBy('paid_at')
-            ->orderBy('created_at')
-            ->get();
-
-        // if you don't have helper scopes in Payment model, compute paid simply as sum(amount)
-        $paid = (float) $payments->sum('amount');
-
-        $grand = (float) ($order->total_grand ?? (($order->total_subtotal ?? 0) + ($order->total_tax ?? 0) - ($order->total_discount ?? 0)));
-        $balance = max(0, $grand - $paid);
-
-        $issueDate = Carbon::parse($order->order_date ?? now('UTC'), 'UTC');
-
-        /* -----------------------------
-         * Invoice number (optional)
-         * ----------------------------- */
-        $invoiceNo = null;
-        if (Schema::hasTable('invoices')) {
-            $invRow = DB::table('invoices')
-                ->where('order_id', $order->order_id)
-                ->orderByDesc(Schema::hasColumn('invoices', 'invoice_id') ? 'invoice_id' : 'id')
-                ->select('invoice_no')
-                ->first();
-
-            if ($invRow) $invoiceNo = $invRow->invoice_no ?? null;
+        if (!empty($currentBatches)) {
+             // Filter scope orders to those having ANY of these batches
+             $scopeOrdersQ->whereExists(function ($sub) use ($currentBatches) {
+                 $sub->select(DB::raw(1))
+                     ->from('order_items as sub_oi')
+                     ->join('products as sub_p', 'sub_p.product_id', '=', 'sub_oi.product_id')
+                     ->whereColumn('sub_oi.order_id', 'o.order_id')
+                     ->whereIn('sub_p.batch_no', $currentBatches);
+             });
         }
+    }
 
-        /* -----------------------------
-         * Invoice scope (same customer + same Manila day)
-         * Useful if you later want totals across same-day same-customer
-         * ----------------------------- */
-        $local = Carbon::parse($order->order_date ?? now('UTC'), 'UTC')->timezone($tz);
-        $dayStartUtc = $local->copy()->startOfDay()->timezone('UTC');
-        $dayEndUtc   = $local->copy()->endOfDay()->timezone('UTC');
+    $scopeOrderIds = $scopeOrdersQ->pluck('o.order_id')->toArray();
 
-        $scopeOrdersQ = DB::table('orders as o')
-            ->whereBetween('o.order_date', [$dayStartUtc, $dayEndUtc]);
+    // fallback: at least include current order
+    if (empty($scopeOrderIds)) $scopeOrderIds = [(int) $order->order_id];
 
-        if (!empty($order->customer_id)) {
-            $scopeOrdersQ->where('o.customer_id', $order->customer_id);
-        } elseif ($hasOrdersCustomerEmail && !empty($customerEmail)) {
-            $scopeOrdersQ->where('o.customer_email', $customerEmail);
-        } else {
-            $scopeOrdersQ->where('o.customer_name', $order->customer_name);
+    $ordersHasOrderNo   = Schema::hasTable('orders') && Schema::hasColumn('orders', 'order_no');
+    $ordersHasOrderDate = Schema::hasTable('orders') && Schema::hasColumn('orders', 'order_date');
+
+    $scopeOrders = DB::table('orders as o')
+        ->whereIn('o.order_id', $scopeOrderIds)
+        ->orderBy('o.order_date')
+        ->selectRaw("
+            o.order_id,
+            " . ($ordersHasOrderNo ? "NULLIF(o.order_no,'') as order_no," : "NULL as order_no,") . "
+            " . ($ordersHasOrderDate ? "o.order_date," : "NULL as order_date,") . "
+            COALESCE(NULLIF(o.total_grand,0), (COALESCE(o.total_subtotal,0) + COALESCE(o.total_tax,0) - COALESCE(o.total_discount,0))) as order_grand
+        ")
+        ->get();
+
+    /* -----------------------------
+     * Products metadata (PK + label)
+     * ----------------------------- */
+    $productsHas = Schema::hasTable('products');
+    $productPk = $productsHas
+        ? (Schema::hasColumn('products', 'product_id') ? 'product_id' : (Schema::hasColumn('products', 'id') ? 'id' : null))
+        : null;
+
+    $productLabelCol = null;
+    if ($productsHas) {
+        foreach (['product_name', 'name', 'title', 'label', 'sku'] as $c) {
+            if (Schema::hasColumn('products', $c)) { $productLabelCol = $c; break; }
         }
+    }
+    $productNameExpr = ($productsHas && $productLabelCol) ? "p.$productLabelCol" : "NULL";
 
-        $scopeOrderIds = $scopeOrdersQ->pluck('o.order_id')->toArray();
+    $pageExpr  = ($productsHas && Schema::hasColumn('products', 'page')) ? "p.page" : "NULL";
+    $batchExpr = ($productsHas && Schema::hasColumn('products', 'batch_no')) ? "p.batch_no" : "NULL";
 
-        // Optional: totals by batch across scope
-        $invoiceSummaryByBatch = collect();
-        if (!empty($scopeOrderIds) && Schema::hasTable('order_items')) {
-            $invoiceSummaryByBatch = DB::table('order_items as oi')
-                ->leftJoin('products as p', ($productsHas && $productPk) ? "p.$productPk" : DB::raw('1'), '=', ($productsHas && $productPk) ? 'oi.product_id' : DB::raw('0'))
-                ->whereIn('oi.order_id', $scopeOrderIds)
-                ->selectRaw("
-                    " . (($productsHas && Schema::hasColumn('products', 'batch_no')) ? "p.batch_no" : "NULL") . " as batch_no,
+    /* -----------------------------
+     * Unit FP detection
+     * priority: order_items.unit_fp > inventory (store+product) > products fp/cost > 0
+     * ----------------------------- */
+    $orderItemsHasUnitFp    = Schema::hasTable('order_items') && Schema::hasColumn('order_items', 'unit_fp');
+    $orderItemsHasUnitPrice = Schema::hasTable('order_items') && Schema::hasColumn('order_items', 'unit_price');
+
+    $prodFpCol = null;
+    if ($productsHas) {
+        foreach (['fp', 'unit_fp', 'cost', 'cost_price', 'purchase_price', 'supplier_price', 'base_cost'] as $c) {
+            if (Schema::hasColumn('products', $c)) { $prodFpCol = $c; break; }
+        }
+    }
+    $prodFpExpr = ($productsHas && $prodFpCol) ? "NULLIF(p.$prodFpCol,0)" : "NULL";
+
+    $invHas = Schema::hasTable('inventory');
+    $invFpCol = null;
+    if ($invHas) {
+        foreach (['fp', 'unit_fp', 'cost', 'cost_price', 'purchase_price', 'supplier_price', 'base_cost'] as $c) {
+            if (Schema::hasColumn('inventory', $c)) { $invFpCol = $c; break; }
+        }
+    }
+
+    // If consolidated, store_id might vary; safest: only use inventory join if store_id is fixed and present
+    $canJoinInventory = $invHas
+        && $invFpCol
+        && Schema::hasColumn('inventory', 'store_id')
+        && Schema::hasColumn('inventory', 'product_id')
+        && !empty($order->store_id);
+
+    /* -----------------------------
+     * Build itemsDetailed (CONSOLIDATED)
+     * ----------------------------- */
+    $itemsQ = DB::table('order_items as oi')
+        ->leftJoin('orders as o', 'o.order_id', '=', 'oi.order_id');
+
+    if ($productsHas && $productPk) {
+        $itemsQ->leftJoin('products as p', "p.$productPk", '=', 'oi.product_id');
+    } else {
+        $itemsQ->leftJoin('products as p', DB::raw('1'), '=', DB::raw('0'));
+    }
+
+    $hasInvJoin = false;
+    if ($canJoinInventory) {
+        $storeId = (int) $order->store_id;
+
+        $invAgg = DB::table('inventory as inv')
+            ->selectRaw("inv.product_id, MAX(COALESCE(inv.$invFpCol,0)) as inv_fp")
+            ->where('inv.store_id', $storeId)
+            ->groupBy('inv.product_id');
+
+        $itemsQ->leftJoinSub($invAgg, 'invfp', function ($j) {
+            $j->on('invfp.product_id', '=', 'oi.product_id');
+        });
+
+        $hasInvJoin = true;
+    }
+
+    $oiFpExpr   = $orderItemsHasUnitFp ? "NULLIF(oi.unit_fp,0)" : "NULL";
+    $invFpExpr  = $hasInvJoin ? "NULLIF(invfp.inv_fp,0)" : "NULL";
+    $fpExpr     = "COALESCE($oiFpExpr, $invFpExpr, $prodFpExpr, 0)";
+
+    $priceExpr  = $orderItemsHasUnitPrice ? "COALESCE(oi.unit_price,0)" : "0";
+
+    $itemsDetailed = $itemsQ
+        ->whereIn('oi.order_id', $scopeOrderIds)
+        ->selectRaw("
+            oi.order_id,
+            " . ($ordersHasOrderNo ? "NULLIF(o.order_no,'') as order_no," : "NULL as order_no,") . "
+            " . ($ordersHasOrderDate ? "o.order_date as order_date," : "NULL as order_date,") . "
+            $pageExpr as page,
+            $batchExpr as batch_no,
+            COALESCE(oi.product_name_snapshot, $productNameExpr) as product_name,
+            oi.quantity,
+            $fpExpr as unit_fp,
+            $priceExpr as unit_price,
+            ($priceExpr * oi.quantity) as amount,
+            ($priceExpr - $fpExpr) as markup_unit,
+            (($priceExpr - $fpExpr) * oi.quantity) as markup_total
+        ")
+        ->orderBy('o.order_date')
+        ->orderBy('oi.order_item_id')
+        ->get();
+
+    /* -----------------------------
+     * Payments + totals (CONSOLIDATED)
+     * ----------------------------- */
+    $payments = Payment::query()
+        ->whereIn('order_id', $scopeOrderIds)
+        ->orderBy('paid_at')
+        ->orderBy('created_at')
+        ->get();
+
+    $paid = (float) $payments->sum('amount');
+
+    // consolidated grand total: prefer total_grand if it exists, else compute per row
+    $ordersHasTotalGrand    = Schema::hasTable('orders') && Schema::hasColumn('orders', 'total_grand');
+    $ordersHasTotalSubtotal = Schema::hasTable('orders') && Schema::hasColumn('orders', 'total_subtotal');
+    $ordersHasTotalTax      = Schema::hasTable('orders') && Schema::hasColumn('orders', 'total_tax');
+    $ordersHasTotalDiscount = Schema::hasTable('orders') && Schema::hasColumn('orders', 'total_discount');
+
+    $grandExpr = $ordersHasTotalGrand
+        ? "SUM(COALESCE(o.total_grand,0))"
+        : "SUM(COALESCE(o." . ($ordersHasTotalSubtotal ? "total_subtotal" : "0") . ",0) + COALESCE(o." . ($ordersHasTotalTax ? "total_tax" : "0") . ",0) - COALESCE(o." . ($ordersHasTotalDiscount ? "total_discount" : "0") . ",0))";
+
+    $grand = (float) DB::table('orders as o')
+        ->whereIn('o.order_id', $scopeOrderIds)
+        ->selectRaw("$grandExpr as g")
+        ->value('g');
+
+    $balance = max(0, $grand - $paid);
+
+    // For display date (same day invoice)
+    $issueDate = Carbon::parse($dayStartUtc, 'UTC'); // start-of-day anchor in UTC
+
+    /* -----------------------------
+     * Invoice numbers (optional, consolidated list)
+     * ----------------------------- */
+    $invoiceNo = null;
+    $invoiceNos = collect();
+
+    if (Schema::hasTable('invoices')) {
+        if (Schema::hasColumn('invoices', 'invoice_no')) {
+            $invoiceNos = DB::table('invoices')
+                ->whereIn('order_id', $scopeOrderIds)
+                ->pluck('invoice_no')
+                ->filter()
+                ->unique()
+                ->values();
+
+            // keep old single invoiceNo behavior as primary display (first)
+            $invoiceNo = $invoiceNos->first() ?? null;
+        }
+    }
+
+    /* -----------------------------
+     * Totals by batch across scope (FIXED join safety)
+     * ----------------------------- */
+    $invoiceSummaryByBatch = collect();
+
+    if (!empty($scopeOrderIds) && Schema::hasTable('order_items')) {
+        $q = DB::table('order_items as oi');
+
+        if ($productsHas && $productPk && Schema::hasColumn('products', 'batch_no')) {
+            $q->leftJoin('products as p', "p.$productPk", '=', 'oi.product_id')
+              ->selectRaw("
+                    p.batch_no as batch_no,
                     SUM(COALESCE(oi.unit_price,0) * COALESCE(oi.quantity,0)) as total_amount,
                     SUM((COALESCE(oi.unit_price,0) - COALESCE(oi.unit_fp,0)) * COALESCE(oi.quantity,0)) as total_markup
                 ")
-                ->groupBy('batch_no')
-                ->orderByRaw("batch_no IS NULL ASC, batch_no ASC")
-                ->get();
+              ->groupBy('p.batch_no')
+              ->orderByRaw("p.batch_no IS NULL ASC, p.batch_no ASC");
+        } else {
+            // no reliable batch column; collapse into one bucket
+            $q->selectRaw("
+                    NULL as batch_no,
+                    SUM(COALESCE(oi.unit_price,0) * COALESCE(oi.quantity,0)) as total_amount,
+                    SUM((COALESCE(oi.unit_price,0) - COALESCE(oi.unit_fp,0)) * COALESCE(oi.quantity,0)) as total_markup
+                ")
+              ->groupBy(DB::raw('batch_no'));
         }
 
-        return view('pos.order-show', [
-            'order'                 => $order,
-            'orderId'               => $order->order_id,
-            'customer'              => $customer,
-            'seller'                => $seller,
-            'store'                 => $store,
-            'itemsDetailed'         => $itemsDetailed,
-            'payments'              => $payments,
-            'paid'                  => $paid,
-            'balance'               => $balance,
-            'issueDate'             => $issueDate,
-            'tz'                    => $tz,
-            'invoiceNo'             => $invoiceNo,
-            'invoiceSummaryByBatch' => $invoiceSummaryByBatch,
-        ]);
+        $invoiceSummaryByBatch = $q->whereIn('oi.order_id', $scopeOrderIds)->get();
     }
+
+    return view('pos.order-show', [
+        // keep your original keys
+        'order'                 => $order,
+        'orderId'               => $order->order_id,
+        'customer'              => $customer,
+        'seller'                => $seller,
+        'store'                 => $store,
+
+        // consolidated outputs
+        'scopeOrderIds'         => $scopeOrderIds,
+        'scopeOrders'           => $scopeOrders,
+        'itemsDetailed'         => $itemsDetailed,
+        'payments'              => $payments,
+        'paid'                  => $paid,
+        'balance'               => $balance,
+        'grand'                 => $grand,
+
+        // date meta
+        'issueDate'             => $issueDate,
+        'tz'                    => $tz,
+        'invoiceNo'             => $invoiceNo,
+        'invoiceNos'            => $invoiceNos,
+
+        'invoiceSummaryByBatch' => $invoiceSummaryByBatch,
+    ]);
+}
+
 
     /** =========================
      *  EDIT FORM
@@ -1192,10 +1329,11 @@ class OrderController extends Controller
         }
 
         // Existing items
-        $existingItems = DB::table('order_items')
+        $allDbItems = DB::table('order_items')
             ->where('order_id', $order->order_id)
-            ->get()
-            ->map(function ($it) {
+            ->get();
+
+        $existingItems = $allDbItems->where('item_status', '!=', 'cancelled')->map(function ($it) {
                 return [
                     'product_id' => (int) ($it->product_id ?? 0),
                     'quantity'   => (float) ($it->quantity ?? 0),
@@ -1205,9 +1343,24 @@ class OrderController extends Controller
                     'batch_no'   => $this->cleanUtf8($it->batch_no ?? ''),
                 ];
             })
+            ->values()
             ->toArray();
 
-        $STATUSES = ['pending', 'confirmed', 'cancelled', 'refunded'];
+        $cancelledItems = $allDbItems->where('item_status', 'cancelled')->map(function ($it) {
+                return [
+                    'product_id' => (int) ($it->product_id ?? 0),
+                    'quantity'   => (float) ($it->quantity ?? 0),
+                    'unit_fp'    => (float) ($it->unit_fp ?? 0),
+                    'unit_price' => (float) ($it->unit_price ?? 0),
+                    'product_name_snapshot' => $this->cleanUtf8($it->product_name_snapshot ?? ''),
+                    'page'       => $this->cleanUtf8($it->page ?? ''),
+                    'batch_no'   => $this->cleanUtf8($it->batch_no ?? ''),
+                ];
+            })
+            ->values()
+            ->toArray();
+
+        $STATUSES = Order::STATUSES;
 
         $PAY_STATUSES = [
             'unpaid',
@@ -1224,15 +1377,16 @@ class OrderController extends Controller
             : Carbon::now($tz)->format('Y-m-d\TH:i');
 
         return view('pos.order-edit', [
-            'order'         => $order,
-            'customers'     => $customers,
-            'sellers'       => $sellers,
-            'stores'        => $stores,
-            'products'      => $products,
-            'existingItems' => $existingItems,
-            'STATUSES'      => $STATUSES,
-            'PAY_STATUSES'  => $PAY_STATUSES,
-            'nowLocal'      => $nowLocal,
+            'order'          => $order,
+            'customers'      => $customers,
+            'sellers'        => $sellers,
+            'stores'         => $stores,
+            'products'       => $products,
+            'existingItems'  => $existingItems,
+            'cancelledItems' => $cancelledItems,
+            'STATUSES'       => $STATUSES,
+            'PAY_STATUSES'   => $PAY_STATUSES,
+            'nowLocal'       => $nowLocal,
         ]);
     }
 
@@ -1352,66 +1506,121 @@ class OrderController extends Controller
             $order->notes          = $data['notes'] ?? null;
             $order->save();
 
-            DB::table('order_items')->where('order_id', $order->order_id)->delete();
+            // Retain items if Cancelled (Record Keeping) - do not delete/overwrite
+            // Only sync items if the status is NOT cancelled
+            if ($order->status !== 'CANCELLED' && $order->status !== 'CANCELED' && $order->status !== 'VOID') {
+                // Fetch existing active items
+                $existingItems = DB::table('order_items')
+                    ->where('order_id', $order->order_id)
+                    ->where('item_status', 'active')
+                    ->get();
 
-            $storeIdForFp = !empty($order->store_id) ? (int) $order->store_id : null;
-
-            foreach ($items as $line) {
-                $productId = (int) $line['product_id'];
-
-                // keep old behavior: only write page/batch when NOT import
-                if (
-                    !$isImport &&
-                    ($canWritePage || $canWriteBatch) &&
-                    (!empty($line['page']) || !empty($line['batch_no']))
-                ) {
-                    $updateBits = [];
-                    $params = [];
-
-                    if ($canWritePage && array_key_exists('page', $line) && $line['page'] !== '') {
-                        $updateBits[] = 'page = ?';
-                        $params[] = $line['page'];
+                // Group existing items by product_id
+                $dbItemsGrouped = [];
+                foreach ($existingItems as $dbItem) {
+                    $pid = $dbItem->product_id;
+                    if (!isset($dbItemsGrouped[$pid])) {
+                        $dbItemsGrouped[$pid] = [];
                     }
-                    if ($canWriteBatch && array_key_exists('batch_no', $line) && $line['batch_no'] !== '') {
-                        $updateBits[] = 'batch_no = ?';
-                        $params[] = $line['batch_no'];
-                    }
-
-                    if ($updateBits) {
-                        $params[] = $productId;
-                        DB::update(
-                            "UPDATE products SET " . implode(', ', $updateBits) . " WHERE {$prodPk} = ?",
-                            $params
-                        );
-                    }
+                    $dbItemsGrouped[$pid][] = $dbItem;
                 }
 
-                // Product label snapshot
-                $prodRow = ($prod['has'] && $prodPk)
-                    ? DB::selectOne(
-                        "SELECT {$prodLabel} AS pname FROM products WHERE {$prodPk} = ? LIMIT 1",
-                        [$productId]
-                    )
-                    : (object) ['pname' => null];
-
-                $providedFp = (isset($line['unit_fp']) && is_numeric($line['unit_fp'])) ? (float) $line['unit_fp'] : null;
-                $unitFp = ($providedFp !== null && $providedFp > 0)
-                    ? $providedFp
-                    : $this->fetchBestUnitFp($productId, $storeIdForFp);
-
-                $row = [
-                    'order_id'              => $order->order_id,
-                    'product_id'            => $productId,
-                    'quantity'              => round((float) ($line['quantity'] ?? 0), 3),
-                    'unit_price'            => round((float) ($line['unit_price'] ?? 0), 2),
-                    'product_name_snapshot' => $this->cleanUtf8($prodRow->pname ?? null),
-                ];
-
-                if ($oiHasUnitFp) {
-                    $row['unit_fp'] = round((float) $unitFp, 2);
+                // Group submitted items by product_id
+                $submittedGrouped = [];
+                foreach ($items as $line) {
+                    $pid = (int) $line['product_id'];
+                    if (!isset($submittedGrouped[$pid])) {
+                        $submittedGrouped[$pid] = [];
+                    }
+                    $submittedGrouped[$pid][] = $line;
                 }
 
-                DB::table('order_items')->insert($row);
+                // Get all unique product IDs involved
+                $allProductIds = array_unique(array_merge(array_keys($dbItemsGrouped), array_keys($submittedGrouped)));
+
+                $storeIdForFp = !empty($order->store_id) ? (int) $order->store_id : null;
+
+                foreach ($allProductIds as $pid) {
+                    $dbList = $dbItemsGrouped[$pid] ?? [];
+                    $subList = $submittedGrouped[$pid] ?? [];
+
+                    $maxCount = max(count($dbList), count($subList));
+
+                    for ($i = 0; $i < $maxCount; $i++) {
+                        $dbRow = $dbList[$i] ?? null;
+                        $subRow = $subList[$i] ?? null;
+
+                        if ($dbRow && !$subRow) {
+                            // Exists in DB but not in submission -> Mark as CANCELLED
+                            DB::table('order_items')
+                                ->where('order_item_id', $dbRow->order_item_id)
+                                ->update(['item_status' => 'cancelled']);
+                        } elseif ($subRow) {
+                            // Prepare data for insert or update
+                            // Product label snapshot (optimized to fetch once per PID ideally, but inside loop is okay for now)
+                            // We can move this out if performance is issue, but typically orders are small.
+                            
+                            // ... existing logic for product/page/batch updates ...
+                            // To minimize code duplication, we'll just re-implement the product update logic here inline or assume it's done.
+                            // The original code updated products table if page/batch changed.
+                            
+                            if (
+                                !$isImport &&
+                                ($canWritePage || $canWriteBatch) &&
+                                (!empty($subRow['page']) || !empty($subRow['batch_no']))
+                            ) {
+                                $updateBits = [];
+                                $params = [];
+                                if ($canWritePage && array_key_exists('page', $subRow) && $subRow['page'] !== '') {
+                                    $updateBits[] = 'page = ?';
+                                    $params[] = $subRow['page'];
+                                }
+                                if ($canWriteBatch && array_key_exists('batch_no', $subRow) && $subRow['batch_no'] !== '') {
+                                    $updateBits[] = 'batch_no = ?';
+                                    $params[] = $subRow['batch_no'];
+                                }
+                                if ($updateBits) {
+                                    $params[] = $pid;
+                                    DB::update("UPDATE products SET " . implode(', ', $updateBits) . " WHERE {$prodPk} = ?", $params);
+                                }
+                            }
+
+                            // Fetch unit_fp
+                            $providedFp = (isset($subRow['unit_fp']) && is_numeric($subRow['unit_fp'])) ? (float) $subRow['unit_fp'] : null;
+                            $unitFp = ($providedFp !== null && $providedFp > 0)
+                                ? $providedFp
+                                : $this->fetchBestUnitFp($pid, $storeIdForFp);
+
+                            // Fetch product name snapshot
+                             $prodRow = ($prod['has'] && $prodPk)
+                                ? DB::selectOne("SELECT {$prodLabel} AS pname FROM products WHERE {$prodPk} = ? LIMIT 1", [$pid])
+                                : (object) ['pname' => null];
+
+                            $dataToSave = [
+                                'order_id'              => $order->order_id,
+                                'product_id'            => $pid,
+                                'quantity'              => round((float) ($subRow['quantity'] ?? 0), 3),
+                                'unit_price'            => round((float) ($subRow['unit_price'] ?? 0), 2),
+                                'product_name_snapshot' => $this->cleanUtf8($prodRow->pname ?? null),
+                                'item_status'           => 'active',
+                            ];
+
+                            if ($oiHasUnitFp) {
+                                $dataToSave['unit_fp'] = round((float) $unitFp, 2);
+                            }
+
+                            if ($dbRow) {
+                                // Update existing active row
+                                DB::table('order_items')
+                                    ->where('order_item_id', $dbRow->order_item_id)
+                                    ->update($dataToSave);
+                            } else {
+                                // Insert new row
+                                DB::table('order_items')->insert($dataToSave);
+                            }
+                        }
+                    }
+                }
             }
 
             // Optional: keep shipping table synced if it exists
@@ -1460,24 +1669,11 @@ class OrderController extends Controller
     protected function orderStatuses(): array
     {
         // Must match your MySQL ENUM values EXACTLY
-        return [
-            'ENCODED',
-            'SENT INVOICE',
-            'FOR PURCHASE',
-            'PURCHASED',
-            'CANCELLED',
-            'ORDERED',
-            'FOR SHIPPING PH',
-            'FOR SHIPPING INTL',
-            'BOXED',
-            'AIRCARGO',
-            'SORTED PH',
-            'ONHAND PH',
-            'EXPRESS FEE',
-            'FORFEITED',
-            'SHIPPED PH',
-            'SHIPPED INTL',
-        ];
+        // We dynamically map from the single source of truth in Order model
+        return array_map(function ($s) {
+            $s = str_replace('_', ' ', $s);
+            return function_exists('mb_strtoupper') ? mb_strtoupper($s, 'UTF-8') : strtoupper($s);
+        }, Order::STATUSES);
     }
 
     protected function paymentStatuses(): array
@@ -1502,6 +1698,9 @@ class OrderController extends Controller
         if ($v === '') return null;
 
         $v = preg_replace('/\s+/u', ' ', $v);
+        // Replace underscores with spaces so "sorted_ph" becomes "SORTED PH"
+        $v = str_replace('_', ' ', $v);
+
         return function_exists('mb_strtoupper')
             ? mb_strtoupper($v, 'UTF-8')
             : strtoupper($v);
@@ -1553,7 +1752,7 @@ class OrderController extends Controller
 
             fputcsv($out, [
                 'order_key', 'order_date',
-                'customer_name', 'customer_phone',
+                'customer_name', 'customer_phone', 'customer_email',
                 'seller_name',
                 'store_name',
                 'status', 'payment_status', 'notes',
@@ -1576,6 +1775,7 @@ class OrderController extends Controller
                     $now,
                     'Juan Dela Cruz',
                     '09' . rand(100000000, 999999999),
+                    'juan@example.com',
                     'Seller One',
                     'Store One',
                     'pending', 'unpaid', '',
@@ -1727,16 +1927,18 @@ class OrderController extends Controller
                 continue;
             }
 
-            $customerName  = $get('customer_name');
-            $customerPhone = $get('customer_phone');
-            $sellerName    = $get('seller_name');
-            $storeName     = $get('store_name');
+            $customerName  = $get('customer_name') ?: $get('name') ?: $get('customer');
+            $customerEmail = $get('customer_email') ?: $get('email');
+            $customerPhone = $get('customer_phone') ?: $get('phone') ?: $get('mobile');
+            $sellerName    = $get('seller_name') ?: $get('seller');
+            $storeName     = $get('store_name') ?: $get('store');
 
             if (!isset($ordersByKey[$orderKey])) {
                 $ordersByKey[$orderKey] = [
                     'order_date'     => $get('order_date'),
                     'customer_name'  => $customerName,
                     'customer_phone' => $customerPhone,
+                    'customer_email' => $customerEmail,
                     'seller_name'    => $sellerName,
                     'store_name'     => $storeName,
                     'status'         => $get('status') ?: null,
@@ -1773,6 +1975,33 @@ class OrderController extends Controller
         $tz = 'Asia/Manila';
         $isImport = $this->isImport($request);
 
+        // Pre-fetch schema information to avoid N+1 queries in loops
+        $ordersCols = Schema::hasTable('orders') ? Schema::getColumnListing('orders') : [];
+        $ordersHasCol = fn($c) => in_array($c, $ordersCols);
+
+        $orderItemsCols = Schema::hasTable('order_items') ? Schema::getColumnListing('order_items') : [];
+        $orderItemsHasCol = fn($c) => in_array($c, $orderItemsCols);
+
+        $productsCols = Schema::hasTable('products') ? Schema::getColumnListing('products') : [];
+        $productsHasCol = fn($c) => in_array($c, $productsCols);
+
+        $shippingCols = Schema::hasTable('shipping') ? Schema::getColumnListing('shipping') : [];
+        $shippingHasCol = fn($c) => in_array($c, $shippingCols);
+
+        // Pre-calculate FP column for products
+        $prodFpCol = null;
+        if (!empty($productsCols)) {
+            foreach ([
+                'fp', 'unit_fp', 'cost', 'cost_price', 'purchase_price',
+                'supplier_price', 'base_cost', 'wholesale_price'
+            ] as $c) {
+                if ($productsHasCol($c)) {
+                    $prodFpCol = $c;
+                    break;
+                }
+            }
+        }
+
         // First, filter out empty item rows and keep only orders that have items
         $cleanOrders = collect($request->input('orders', []))
             ->map(function ($o) {
@@ -1793,14 +2022,11 @@ class OrderController extends Controller
         // UTF-8 sanitize all incoming data early
         $cleanOrders = $this->cleanUtf8Deep($cleanOrders);
 
-        // Defensive normalization: normalize status to snake_case and trim customer_name
+        // Defensive normalization: normalize status to DB format (UPPERCASE) and trim customer_name
         $normalized = collect($cleanOrders)->map(function ($o) {
             if (isset($o['status'])) {
-                $s = (string) ($o['status'] ?? '');
-                $s = function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
-                $s = preg_replace('/[^a-z0-9]+/u', '_', $s);
-                $s = trim((string) $s, '_');
-                $o['status'] = $s;
+                // Map legacy/lowercase status to DB ENUM format (e.g. "sorted_ph" -> "SORTED PH")
+                $o['status'] = $this->mapLegacyStatusToDb($o['status']) ?? 'ENCODED';
             }
             if (isset($o['customer_name'])) {
                 $o['customer_name'] = trim((string) ($o['customer_name'] ?? ''));
@@ -1823,34 +2049,15 @@ class OrderController extends Controller
 
         $request->merge(['orders' => $normalized]);
 
+        
         // Payment statuses (accepted)
-        $PAY_STATUSES = ['unpaid', 'paid', 'authorized', 'partially_refunded', 'refunded', 'failed', 'cancelled'];
+        $PAY_STATUSES = $this->paymentStatuses();
 
         // Full set of statuses — expanded to match UI
-        $STATUSES = array_values(array_unique([
-            'pending',
-            'confirmed',
-            'encoded',
-            'sent_invoice',
-            'for_purchase',
-            'purchased',
-            'cancelled',
-            'ordered',
-            'for_shipping_ph',
-            'for_shipping_intl',
-            'boxed',
-            'aircargo',
-            'sorted_ph',
-            'onhand_ph',
-            'express_fee',
-            'forfeited',
-            'shipped_ph',
-            'shipped_intl',
-            'refunded',
-        ]));
+        $STATUSES = $this->orderStatuses();
 
         $prod   = $this->productColumns();
-        $prodPk = $prod['pk'] ?? (Schema::hasColumn('products', 'product_id') ? 'product_id' : 'id');
+        $prodPk = $prod['pk'] ?? ($productsHasCol('product_id') ? 'product_id' : 'id');
 
         $userPk  = $this->usersPk();
         $storePk = $this->storesPk();
@@ -1862,6 +2069,7 @@ class OrderController extends Controller
 
                 'orders.*.customer_name'        => ['required', 'string', 'max:120'],
                 'orders.*.customer_phone'       => ['nullable', 'string', 'max:40'],
+                'orders.*.customer_email'       => ['nullable', 'email', 'max:190'],
 
                 'orders.*.seller_name'          => ['nullable', 'string', 'max:190'],
                 'orders.*.store_name'           => ['nullable', 'string', 'max:190'],
@@ -1890,6 +2098,7 @@ class OrderController extends Controller
                 'orders.*.customer_id'          => array_values(array_filter(['nullable', 'integer', $userPk ? Rule::exists('users', $userPk) : null])),
                 'orders.*.customer_name'        => ['nullable', 'string', 'max:120'],
                 'orders.*.customer_phone'       => ['nullable', 'string', 'max:40'],
+                'orders.*.customer_email'       => ['nullable', 'email', 'max:190'],
 
                 'orders.*.seller_id'            => array_values(array_filter(['nullable', 'integer', $userPk ? Rule::exists('users', $userPk) : null])),
                 'orders.*.store_id'             => array_values(array_filter(['nullable', 'integer', $storePk ? Rule::exists('stores', $storePk) : null])),
@@ -2018,7 +2227,7 @@ class OrderController extends Controller
 
         // Determine DB enum values for orders.status (if column exists) to avoid inserting invalid enum values
         $ordersStatusEnumValues = null;
-        if (Schema::hasTable('orders') && Schema::hasColumn('orders', 'status')) {
+        if ($ordersHasCol('status')) {
             $col = DB::selectOne("SHOW COLUMNS FROM `orders` WHERE Field = 'status'");
             if ($col && isset($col->Type)) {
                 if (preg_match_all("/'([^']+)'/", $col->Type, $matches)) {
@@ -2028,11 +2237,35 @@ class OrderController extends Controller
         }
 
         $prodLabel = $prod['labelCol'] ?: $prodPk;
-        $canWritePage  = Schema::hasTable('products') && Schema::hasColumn('products', 'page');
-        $canWriteBatch = Schema::hasTable('products') && Schema::hasColumn('products', 'batch_no');
+        $canWritePage  = $productsHasCol('page');
+        $canWriteBatch = $productsHasCol('batch_no');
 
         $createdOrderIds = [];
-        $oiHasUnitFp = Schema::hasColumn('order_items', 'unit_fp');
+        $oiHasUnitFp = $orderItemsHasCol('unit_fp');
+
+        // Optimization: Pre-fetch products by SKU to avoid N+1 queries during import
+        $productCache = [];
+        if ($isImport && !empty($data['orders'])) {
+            $allSkus = [];
+            foreach ($data['orders'] as $ord) {
+                if (empty($ord['items'])) continue;
+                foreach ($ord['items'] as $it) {
+                    if (!empty($it['sku'])) {
+                        $allSkus[] = trim((string)$it['sku']);
+                    }
+                }
+            }
+            if (!empty($allSkus) && Schema::hasTable('products') && Schema::hasColumn('products', 'sku')) {
+                 $allSkus = array_values(array_unique($allSkus));
+                 // chunking just in case of huge list, though pluck handles it well usually
+                 // but simple pluck is enough for typical CSV size
+                 $pk = Schema::hasColumn('products', 'product_id') ? 'product_id' : 'id';
+                 $productCache = DB::table('products')
+                     ->whereIn('sku', $allSkus)
+                     ->pluck($pk, 'sku')
+                     ->toArray();
+            }
+        }
 
         DB::transaction(function () use (
             $data,
@@ -2047,13 +2280,20 @@ class OrderController extends Controller
             $invTable,
             $invQtyCol,
             $oiHasUnitFp,
-            $ordersStatusEnumValues
+            $ordersStatusEnumValues,
+            $ordersHasCol,
+            $orderItemsHasCol,
+            $shippingHasCol,
+            $productsHasCol,
+            $productsCols,
+            $prodFpCol,
+            &$productCache
         ) {
             $userPk  = $this->usersPk() ?: 'id';
             $storePk = $this->storesPk() ?: 'id';
 
-            $canSaveSellerName = Schema::hasColumn('orders', 'seller_name');
-            $canSaveStoreName  = Schema::hasColumn('orders', 'store_name');
+            $canSaveSellerName = $ordersHasCol('seller_name');
+            $canSaveStoreName  = $ordersHasCol('store_name');
 
             foreach ($data['orders'] as $o) {
                 // sanitize string fields right before DB write
@@ -2089,8 +2329,8 @@ class OrderController extends Controller
                 $cols = [];
                 $vals = [];
 
-                $push = function (string $col, $val) use (&$cols, &$vals) {
-                    if (Schema::hasTable('orders') && Schema::hasColumn('orders', $col)) {
+                $push = function (string $col, $val) use (&$cols, &$vals, $ordersHasCol) {
+                    if ($ordersHasCol($col)) {
                         $cols[] = $col;
                         $vals[] = $val;
                     }
@@ -2099,6 +2339,7 @@ class OrderController extends Controller
                 $push('order_date', $orderDateUtc);
                 $push('customer_id', $customerId);
                 $push('customer_name', $o['customer_name'] ?? null);
+                $push('customer_email', $o['customer_email'] ?? null);
                 $push('customer_phone', $o['customer_phone'] ?? null);
 
                 $push('seller_id', $sellerId);
@@ -2142,7 +2383,7 @@ class OrderController extends Controller
                 $createdOrderIds[] = $orderId;
 
                 $orderNo = null;
-                if (Schema::hasTable('orders') && Schema::hasColumn('orders', 'order_no')) {
+                if ($ordersHasCol('order_no')) {
                     $manila  = Carbon::parse($orderDateUtc, 'UTC')->timezone('Asia/Manila')->format('Ymd');
                     $orderNo = sprintf('ORD-%s-%08d', $manila, $orderId);
                     DB::update("UPDATE orders SET order_no=? WHERE order_id=?", [$orderNo, $orderId]);
@@ -2156,6 +2397,7 @@ class OrderController extends Controller
                         'order_date'     => $orderDateUtc,
                         'customer_id'    => $customerId,
                         'customer_name'  => $o['customer_name'] ?? null,
+                        'customer_email' => $o['customer_email'] ?? null,
                         'customer_phone' => $o['customer_phone'] ?? null,
                         'seller_id'      => $sellerId,
                         'store_id'       => $storeId,
@@ -2172,7 +2414,7 @@ class OrderController extends Controller
 
                     $filtered = [];
                     foreach ($shippingData as $col => $val) {
-                        if (Schema::hasColumn('shipping', $col)) $filtered[$col] = $val;
+                        if ($shippingHasCol($col)) $filtered[$col] = $val;
                     }
                     if ($filtered) DB::table('shipping')->insert($filtered);
                 }
@@ -2188,7 +2430,7 @@ class OrderController extends Controller
                             $productId = 0;
                         }
                         if ($productId <= 0) {
-                            $productId = (int) ($this->findOrCreateProductBySku($sku, $line) ?? 0);
+                            $productId = (int) ($this->findOrCreateProductBySku($sku, $line, $productsCols, $prodFpCol, $productCache) ?? 0);
                         }
                     }
 

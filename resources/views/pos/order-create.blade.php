@@ -115,12 +115,22 @@
 <script>
 /** ===================== Data ===================== */
 const PRODUCTS  = @json($jsProducts);
+const CUSTOMERS_DATA = @json($customersData ?? []);
 const NOW_LOCAL = @json($NOW_LOCAL);
+const STATUSES  = @json($STATUSES);
 let orderIndex  = 0;
 
 /** ===================== Helpers ===================== */
 function getProduct(pid){ pid = Number(pid); return PRODUCTS.find(p => Number(p.id) === pid) || null; }
 function money(n){ n = Number(n || 0); return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+function getStatusOptions() {
+  return STATUSES.map(s => {
+    // Upper case with spaces
+    const label = s.replace(/_/g, ' ').toUpperCase();
+    return `<option value="${s}">${label}</option>`;
+  }).join('');
+}
 
 function statusBadgeClass(s){
   s = String(s || '').toLowerCase();
@@ -185,7 +195,7 @@ function addOrderCard() {
         </label>
         <select name="orders[${idx}][customer_id]" id="customerSelect-${idx}"
                 class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mt-2"
-                oninput="reflectHeaderToRows(${idx})">
+                onchange="reflectHeaderToRows(${idx})">
           <option value="">— Select —</option>
           @foreach($customers as $id => $label)
             <option value="{{ $id }}">{{ $label }}</option>
@@ -196,8 +206,11 @@ function addOrderCard() {
                  class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mb-2"
                  placeholder="Customer name" oninput="reflectHeaderToRows(${idx})">
           <input type="text" name="orders[${idx}][customer_phone]"
-                 class="w-full rounded-lg border-gray-300 text-sm px-3 py-2"
+                 class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mb-2"
                  placeholder="Phone (optional)">
+          <input type="email" name="orders[${idx}][customer_email]"
+                 class="w-full rounded-lg border-gray-300 text-sm px-3 py-2"
+                 placeholder="Email (optional)">
         </div>
       </div>
 
@@ -205,7 +218,7 @@ function addOrderCard() {
         <label class="text-sm font-medium text-gray-700">Seller</label>
         <select name="orders[${idx}][seller_id]" id="seller-${idx}"
                 class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mt-2"
-                oninput="reflectHeaderToRows(${idx})">
+                onchange="reflectHeaderToRows(${idx})">
           <option value="">— Select —</option>
           @foreach($sellers as $id => $name)
             <option value="{{ $id }}">{{ $name }}</option>
@@ -217,7 +230,7 @@ function addOrderCard() {
         <label class="text-sm font-medium text-gray-700">STORE</label>
         <select name="orders[${idx}][store_id]" id="store-${idx}"
                 class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mt-2"
-                oninput="reflectHeaderToRows(${idx})">
+                onchange="reflectHeaderToRows(${idx})">
           <option value="">— Select —</option>
           @foreach($stores as $id => $name)
             <option value="{{ $id }}">{{ $name }}</option>
@@ -229,23 +242,8 @@ function addOrderCard() {
         <label class="text-sm font-medium text-gray-700">Status</label>
         <select name="orders[${idx}][status]" id="status-${idx}"
                 class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mt-2"
-                oninput="reflectHeaderToRows(${idx})">
-          <option value="encoded">ENCODED</option>
-          <option value="sent_invoice">SENT INVOICE</option>
-          <option value="for_purchase">FOR PURCHASE</option>
-          <option value="purchased">PURCHASED</option>
-          <option value="cancelled">CANCELLED</option>
-          <option value="ordered">ORDERED</option>
-          <option value="for_shipping_ph">FOR SHIPPING PH</option>
-          <option value="for_shipping_intl">FOR SHIPPING INTL</option>
-          <option value="boxed">BOXED</option>
-          <option value="aircargo">AIRCARGO</option>
-          <option value="sorted_ph">SORTED PH</option>
-          <option value="onhand_ph">ONHAND PH</option>
-          <option value="express_fee">EXPRESS FEE</option>
-          <option value="forfeited">FORFEITED</option>
-          <option value="shipped_ph">SHIPPED PH</option>
-          <option value="shipped_intl">SHIPPED INTL</option>
+                onchange="reflectHeaderToRows(${idx})">
+          ${getStatusOptions()}
         </select>
       </div>
     </div>
@@ -260,9 +258,9 @@ function addOrderCard() {
       </div>
       <div class="min-w-0">
         <label class="text-sm font-medium text-gray-700">Payment Status (optional)</label>
-        <select name="orders[${idx}][payment_status]" id="paystat-${idx}'
+        <select name="orders[${idx}][payment_status]" id="paystat-${idx}"
                 class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mt-2"
-                oninput="reflectHeaderToRows(${idx})">
+                onchange="reflectHeaderToRows(${idx})">
           <option value="unpaid">Unpaid</option>
           <option value="paid">Paid</option>
           <option value="authorized">Authorized</option>
@@ -493,16 +491,25 @@ function reflectHeaderToRows(orderIdx){
   const paySel    = document.getElementById(`paystat-${orderIdx}`);
   const notesEl   = document.getElementById(`notes-${orderIdx}`);
 
+  // Resolve Customer Name
   const custSel   = document.getElementById(`customerSelect-${orderIdx}`);
   const guestWrap = document.getElementById(`guestFields-${orderIdx}`);
   let customerDisplay = '';
+
   if (guestWrap && !guestWrap.classList.contains('hidden')) {
+    // Guest Mode
     const nameInput = guestWrap.querySelector(`input[name="orders[${orderIdx}][customer_name]"]`);
     customerDisplay = (nameInput?.value || '').trim();
-  } else {
-    customerDisplay = (custSel?.selectedOptions?.[0]?.text || '').trim();
+  } else if (custSel) {
+    // Select Mode (using JSON lookup)
+    const val = custSel.value;
+    const cust = CUSTOMERS_DATA[val];
+    if (cust && cust.label) {
+        customerDisplay = cust.label;
+    }
   }
 
+  // Update Rows
   document.querySelectorAll(`#itemsTable-${orderIdx} tbody tr`).forEach(tr=>{
     const seller = sellerSel?.selectedOptions?.[0]?.text || '—';
     const store  = storeSel?.selectedOptions?.[0]?.text  || '—';
@@ -515,7 +522,10 @@ function reflectHeaderToRows(orderIdx){
     tr.querySelector('.cell-store').textContent   = store;
     tr.querySelector('.cell-date').textContent    = date;
     tr.querySelector('.cell-notes').textContent   = notes;
-    tr.querySelector('.cell-name').textContent    = customerDisplay || '—';
+    
+    // Explicitly set customer name
+    const nameCell = tr.querySelector('.cell-name');
+    if (nameCell) nameCell.textContent = customerDisplay || '—';
 
     const st = tr.querySelector('.cell-status');
     const ps = tr.querySelector('.cell-paystat');
@@ -587,14 +597,23 @@ function toggleGuest(orderIdx, checked) {
 document.addEventListener('DOMContentLoaded', () => {
   addOrderCard(); // initial single card
 
-  document.addEventListener('input', (e) => {
+  const handleReflect = (e) => {
     const wrap = e.target.closest('.order-card');
     if (!wrap) return;
     const idx = Number(wrap.dataset.idx);
-    if (e.target.name?.includes(`[customer_name]`) || e.target.id === `customerSelect-${idx}`) {
+    // Reflect on any relevant field change (selects, or specific inputs)
+    if (
+      e.target.tagName === 'SELECT' || 
+      e.target.name?.includes('[customer_name]') ||
+      e.target.name?.includes('[order_date]') ||
+      e.target.name?.includes('[notes]')
+    ) {
       reflectHeaderToRows(idx);
     }
-  });
+  };
+
+  document.addEventListener('input', handleReflect);
+  document.addEventListener('change', handleReflect);
 
   // prune empty product rows before submit
   document.getElementById('multiOrderForm').addEventListener('submit', () => {

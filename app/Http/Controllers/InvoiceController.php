@@ -23,7 +23,7 @@ class InvoiceController extends Controller
      * - When batch_id exists, invoice consolidates ALL orders under that batch (+ same customer + optional store guard)
      * - Ignores date slicing completely
      */
-    protected bool $consolidateByBatch = true;
+    protected bool $consolidateByBatch = false;
 
     /**
      * If true:
@@ -50,46 +50,83 @@ class InvoiceController extends Controller
     {
         $tz = $this->tz;
 
-        // Anchor issue date for display (will be overwritten to batch range when batching)
+        // Anchor issue date for display
         $issueDateLocal = $this->toLocalIssueDate($order);
 
         // Customer matching strategy
         [$customerFilterType, $customerFilterValue] = $this->resolveCustomerFilter($order);
 
-        // Determine grouping mode
-        $hasBatch = !is_null($order->batch_id);
-        $useBatchConsolidation = $this->consolidateByBatch && $hasBatch;
+        // We now switch grouping mode based on batch presence:
+        // - If batch_id exists: Group by Batch + Customer (ignore date).
+        // - If batch_id is null: Group by Date + Customer.
+        // UPDATE: User strictly requested NO cross-date grouping even for batches.
+        // So we ALWAYS enforce Date Rule now.
+        $useBatchConsolidation = false; // Forced false to respect strict date grouping
 
         // -----------------------------
         // 1) Find all orders that belong to this invoice
         // -----------------------------
         $ordersQuery = Order::query();
 
-        // A) Batch consolidation mode: same batch (+ same customer, + optional store guard), ignore date slicing
-        if ($useBatchConsolidation) {
+        // Rule A: Same Date (Manila)
+        // Always apply Date Rule now.
+        [$startUtc, $endUtc] = $this->getUtcRangeForLocalDate($issueDateLocal);
+        $ordersQuery->whereBetween('order_date', [$startUtc, $endUtc]);
+
+        // Rule B: Same Batch (if exists) - User requested "same batch"
+        if (!is_null($order->batch_id)) {
             $ordersQuery->where('batch_id', $order->batch_id);
-
-            if ($this->guardByStore && !empty($order->store_id)) {
-                $ordersQuery->where('store_id', $order->store_id);
-            }
         }
-        // B) Day mode: same Manila date (+ same customer, + batch if present), with UTC range query
-        else {
-            [$startUtc, $endUtc] = $this->getUtcRangeForLocalDate($issueDateLocal);
 
-            $ordersQuery->whereBetween('order_date', [$startUtc, $endUtc]);
+        // Rule C: Same Store (if guarded)
+        if ($this->guardByStore && !empty($order->store_id)) {
+            $ordersQuery->where('store_id', $order->store_id);
+        }
 
-            if (!is_null($order->batch_id)) {
-                $ordersQuery->where('batch_id', $order->batch_id);
-            }
+        // Rule D: Same Product Batch (strict)
+        // Filter orders that contain items from the same batches as the current order
+        if (Schema::hasTable('products') && Schema::hasColumn('products', 'batch_no')) {
+            $currentBatches = DB::table('order_items as oi')
+                ->leftJoin('products as p', 'p.product_id', '=', 'oi.product_id')
+                ->where('oi.order_id', $order->order_id)
+                ->whereNotNull('p.batch_no')
+                ->where('p.batch_no', '!=', '')
+                ->pluck('p.batch_no')
+                ->unique()
+                ->toArray();
 
-            if ($this->guardByStore && !empty($order->store_id)) {
-                $ordersQuery->where('store_id', $order->store_id);
+            if (!empty($currentBatches)) {
+                $ordersQuery->whereHas('items.product', function ($q) use ($currentBatches) {
+                    $q->whereIn('batch_no', $currentBatches);
+                });
             }
         }
 
         // Apply customer filter
         $this->applyCustomerFilter($ordersQuery, $customerFilterType, $customerFilterValue, $order);
+
+        // Extra Rule E: "same customer email and name" (Stricter Check)
+        // 1. Enforce Name
+        if ($customerFilterType !== 'customer_id' && !empty($order->customer_name)) {
+             if ($customerFilterType !== 'customer_name') {
+                 $ordersQuery->where('customer_name', $order->customer_name);
+             }
+        }
+
+        // 2. Enforce Email (Strict)
+        if ($customerFilterType !== 'customer_id') {
+             $targetEmail = $order->customer_email;
+             if (!empty($targetEmail)) {
+                  if ($customerFilterType !== 'customer_email') {
+                       $ordersQuery->where('customer_email', $targetEmail);
+                  }
+             } else {
+                  // If current order has no email, ensure grouped orders also have no email
+                  $ordersQuery->where(function($q) {
+                      $q->whereNull('customer_email')->orWhere('customer_email', '');
+                  });
+             }
+        }
 
         $invoiceOrders = $ordersQuery
             ->orderBy('order_date')
@@ -119,11 +156,18 @@ class InvoiceController extends Controller
         // -----------------------------
         // 3) Items (all orders under this invoice)
         // -----------------------------
+        $storeNameExpr = $this->columnExists('orders', 'store_name') 
+            ? 'COALESCE(st.name, o.store_name)' 
+            : 'st.name';
+
         $itemsDetailed = DB::table('order_items as oi')
             ->join('orders as o', 'o.order_id', '=', 'oi.order_id')
             ->leftJoin('products as p', 'p.product_id', '=', 'oi.product_id')
+            ->leftJoin('stores as st', 'st.store_id', '=', 'o.store_id')
             ->selectRaw("
                 o.order_no as order_no,
+                o.status as order_status,
+                $storeNameExpr as store_name,
                 p.page as page,
                 p.batch_no as batch_no,
                 COALESCE(oi.product_name_snapshot, p.name) as product_name,
@@ -135,6 +179,7 @@ class InvoiceController extends Controller
                 (oi.unit_price - oi.unit_fp) * oi.quantity as markup_total
             ")
             ->whereIn('oi.order_id', $orderIds)
+            ->where('oi.item_status', '!=', 'cancelled')
             ->orderBy('o.order_date')
             ->orderBy('o.order_id')
             ->orderBy('oi.order_item_id')
@@ -196,6 +241,62 @@ class InvoiceController extends Controller
         // -----------------------------
         $invoiceNo = $this->makeInvoiceNo($order, $issueDateLocal, $useBatchConsolidation);
 
+        // -----------------------------
+        // 7) Forwarding Balance (Previous Balance)
+        // Logic: Sum of (grand_total - paid) for all orders strictly BEFORE this invoice's date range
+        // -----------------------------
+        $forwardingBalance = 0.0;
+
+        // Determine cutoff date.
+        // In Day Mode, we use start of the day of the invoice date.
+        // In Batch Mode, we use the earliest order date in the batch (approximation).
+        $cutoffDate = null;
+        if ($useBatchConsolidation) {
+             $earliestOrder = $invoiceOrders->sortBy('order_date')->first();
+             if ($earliestOrder && $earliestOrder->order_date) {
+                 $cutoffDate = Carbon::parse($earliestOrder->order_date, 'UTC');
+             }
+        } else {
+             // In Day Mode, $issueDateLocal is the anchor date.
+             $cutoffDate = (clone $issueDateLocal)->startOfDay()->timezone('UTC');
+        }
+
+        if ($cutoffDate) {
+            $prevQuery = Order::query()
+                ->where('order_date', '<', $cutoffDate)
+                ->where('status', '!=', 'cancelled'); // Exclude cancelled orders
+
+            // Apply same customer filter
+            $this->applyCustomerFilter($prevQuery, $customerFilterType, $customerFilterValue, $order);
+
+            // Apply store guard if enabled
+            if ($this->guardByStore && !empty($order->store_id)) {
+                $prevQuery->where('store_id', $order->store_id);
+            }
+
+            // Calculate totals
+            $prevOrders = $prevQuery->select('order_id', 'total_grand')->get();
+            
+            if ($prevOrders->isNotEmpty()) {
+                $prevOrderIds = $prevOrders->pluck('order_id');
+                $prevGrandTotal = $prevOrders->sum('total_grand');
+
+                $prevPaid = Payment::whereIn('order_id', $prevOrderIds)
+                    ->whereIn('status', Payment::paidStatuses())
+                    ->sum('amount');
+
+                $prevRefunded = Payment::whereIn('order_id', $prevOrderIds)
+                    ->whereIn('status', Payment::refundedStatuses())
+                    ->sum('amount');
+                
+                $prevNetPaid = max(0, $prevPaid - $prevRefunded);
+                
+                // Forwarding balance = Total Due - Total Paid
+                // Positive = Debt, Negative = Credit
+                $forwardingBalance = $prevGrandTotal - $prevNetPaid;
+            }
+        }
+
         return [
             'order'            => $order,
             'customer'         => $customer,
@@ -205,6 +306,7 @@ class InvoiceController extends Controller
             'payments'         => $payments,
             'paid'             => $netPaid,
             'balance'          => $balance,
+            'forwardingBalance'=> $forwardingBalance,
             'invoiceNo'        => $invoiceNo,
             'issueDate'        => $issueDateLocal,
             'tz'               => $tz,
@@ -299,8 +401,8 @@ class InvoiceController extends Controller
             return ['customer_id', (string) $order->customer_id];
         }
 
-        // If your orders table has customer_email, use it. If not, it will be null and skipped.
-        $email = property_exists($order, 'customer_email') ? $this->norm($order->customer_email) : null;
+        // Fix: Use direct property access for Eloquent model
+        $email = $order->customer_email ? $this->norm($order->customer_email) : null;
         if (!empty($email)) {
             return ['customer_email', $email];
         }
@@ -402,11 +504,12 @@ class InvoiceController extends Controller
         }
 
         // Day-based format
+        // Re-enabled batchPart to ensure uniqueness when grouping by Date + Batch
         return sprintf(
             'INV-%s-%s-%s%s',
             $issueDateLocal->format('Ymd'),
             $custPart,
-            $batchPart,
+            $batchPart, 
             $storePart
         );
     }

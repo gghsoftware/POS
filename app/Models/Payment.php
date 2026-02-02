@@ -19,6 +19,7 @@ class Payment extends Model
         'status',
         'paid_at',
         'reference',
+        'comment',
         'created_at',
     ];
 

@@ -30,7 +30,8 @@ class FinanceDashboardController extends Controller
 
         // ---- 2. Base filtered orders query ----
         $baseOrders = Order::query()
-            ->whereBetween('order_date', [$from, $to]);
+            ->whereBetween('order_date', [$from, $to])
+            ->whereNotIn('status', ['cancelled', 'canceled', 'void']);
 
         // 2.a Batch filter (via Product.batch_no through items.product)
         if ($batchNoFilter !== '') {

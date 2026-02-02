@@ -208,7 +208,11 @@ class CustomerController extends Controller
         }
     
         if ($totalCol) {
-            $orderAgg['spent'] = (float) (clone $base)->sum($totalCol);
+            $spentQ = (clone $base);
+            if ($statusCol) {
+                $spentQ->whereNotIn($statusCol, ['cancelled', 'canceled', 'void']);
+            }
+            $orderAgg['spent'] = (float) $spentQ->sum($totalCol);
         }
     
         if ($dateCol) {

@@ -53,9 +53,17 @@
                         <!-- ✅ from controller select: o.order_no as order_no -->
                         <td class="px-4 py-2">{{ $shipping->order_no ?? '—' }}</td>
 
-                        <td class="px-4 py-2 capitalize">{{ str_replace('_', ' ', $shipping->shipping_method) }}</td>
+                        <td class="px-4 py-2 capitalize">
+                            {{ $shipping->shipping_method ? str_replace('_', ' ', $shipping->shipping_method) : '—' }}
+                        </td>
 
-                        <td class="px-4 py-2 capitalize">{{ $shipping->shipping_status }}</td>
+                        <td class="px-4 py-2 capitalize">
+                            @if($shipping->shipping_status)
+                                {{ $shipping->shipping_status }}
+                            @else
+                                <span class="badge badge-info">{{ $shipping->order_status }}</span>
+                            @endif
+                        </td>
 
                         <!-- ✅ from controller select: customer_display_name -->
                         <td class="px-4 py-2">{{ $shipping->customer_display_name ?? 'Unknown Customer' }}</td>
@@ -66,17 +74,23 @@
                         </td>
 
                         <td class="px-4 py-2">
-                            <a href="{{ route('shipping.show', $shipping->id) }}" class="btn btn-info btn-sm">View</a>
-                            <a href="{{ route('shipping.edit', $shipping->id) }}" class="btn btn-warning btn-sm">Edit</a>
+                            @if($shipping->id)
+                                <a href="{{ route('shipping.show', $shipping->id) }}" class="btn btn-info btn-sm">View</a>
+                                <a href="{{ route('shipping.edit', $shipping->id) }}" class="btn btn-warning btn-sm">Edit</a>
 
-                            <form action="{{ route('shipping.destroy', $shipping->id) }}" method="POST" style="display: inline;">
-                                @csrf
-                                @method('DELETE')
-                                <button type="submit" class="btn btn-danger btn-sm"
-                                    onclick="return confirm('Delete this shipping order?')">
-                                    Delete
-                                </button>
-                            </form>
+                                <form action="{{ route('shipping.destroy', $shipping->id) }}" method="POST" style="display: inline;">
+                                    @csrf
+                                    @method('DELETE')
+                                    <button type="submit" class="btn btn-danger btn-sm"
+                                        onclick="return confirm('Delete this shipping order?')">
+                                        Delete
+                                    </button>
+                                </form>
+                            @else
+                                <a href="{{ route('shipping.create', ['order_id' => $shipping->order_id]) }}" class="btn btn-primary btn-sm">
+                                    <i class="fa fa-ship"></i> Process
+                                </a>
+                            @endif
                         </td>
                     </tr>
                 @empty

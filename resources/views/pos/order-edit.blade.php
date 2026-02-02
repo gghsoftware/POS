@@ -113,7 +113,11 @@
           <label class="text-sm font-medium text-gray-700">Status</label>
           <select name="status" class="w-full rounded-lg border-gray-300 text-sm px-3 py-2 mt-2">
             @foreach($STATUSES as $st)
-              <option value="{{ $st }}" @selected(old('status', $order->status) === $st)>{{ ucfirst($st) }}</option>
+              @php
+                $currentStatus = strtoupper(str_replace('_', ' ', old('status', $order->status)));
+                $optionValue   = strtoupper(str_replace('_', ' ', $st));
+              @endphp
+              <option value="{{ $st }}" @selected($currentStatus === $optionValue)>{{ $optionValue }}</option>
             @endforeach
           </select>
         </div>
@@ -312,6 +316,40 @@
                  class="w-32 border-gray-300 rounded text-right px-3 py-2 font-mono tabular-nums" readonly>
         </label>
       </div>
+      @if(!empty($cancelledItems))
+        <div class="mt-8 border-t border-gray-200 pt-6">
+          <h3 class="text-lg font-bold text-red-600 mb-4">Cancelled Items (History)</h3>
+          <div class="overflow-x-auto border rounded-lg shadow-sm">
+            <table class="w-full text-sm text-left text-gray-500">
+              <thead class="bg-gray-50 text-gray-700 uppercase">
+                <tr>
+                  <th class="px-4 py-2">Product</th>
+                  <th class="px-4 py-2 text-right">Qty</th>
+                  <th class="px-4 py-2 text-right">Unit Price</th>
+                  <th class="px-4 py-2 text-right">Amount</th>
+                  <th class="px-4 py-2">Page</th>
+                  <th class="px-4 py-2">Batch</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100">
+                @foreach($cancelledItems as $ci)
+                  <tr class="bg-red-50">
+                    <td class="px-4 py-2 font-medium text-gray-900">
+                      {{ $ci['product_name_snapshot'] ?? 'Item' }}
+                    </td>
+                    <td class="px-4 py-2 text-right font-mono">{{ $ci['quantity'] }}</td>
+                    <td class="px-4 py-2 text-right font-mono">{{ number_format($ci['unit_price'], 2) }}</td>
+                    <td class="px-4 py-2 text-right font-mono font-bold">{{ number_format($ci['quantity'] * $ci['unit_price'], 2) }}</td>
+                    <td class="px-4 py-2">{{ $ci['page'] }}</td>
+                    <td class="px-4 py-2">{{ $ci['batch_no'] }}</td>
+                  </tr>
+                @endforeach
+              </tbody>
+            </table>
+          </div>
+        </div>
+      @endif
+
     </div>
   </form>
 </div>

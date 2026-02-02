@@ -3,6 +3,13 @@
 @section('content')
 @php
     $money = fn($n) => '₱' . number_format((float)($n ?? 0), 2);
+
+    // Identify potential duplicates: same order_id + amount + method within the current list
+    $dupeMap = [];
+    foreach($payments as $p) {
+        $key = $p->order_id . '|' . (float)$p->amount . '|' . $p->method;
+        $dupeMap[$key] = ($dupeMap[$key] ?? 0) + 1;
+    }
 @endphp
 
 <div class="min-h-screen bg-slate-100 py-8">
@@ -75,15 +82,25 @@
                             <th class="px-4 py-2 text-right">Remaining</th>
                             <th class="px-4 py-2">Method</th>
                             <th class="px-4 py-2">Reference</th>
+                            <th class="px-4 py-2">Comment</th>
                         </tr>
                     </thead>
 
                     <tbody class="divide-y divide-slate-100">
                         @forelse ($payments as $payment)
-                            @php $date = $payment->paid_at ?? $payment->created_at; @endphp
-                            <tr class="hover:bg-slate-50">
+                            @php
+                                $date = $payment->paid_at ?? $payment->created_at;
+                                $dupeKey = $payment->order_id . '|' . (float)$payment->amount . '|' . $payment->method;
+                                $isDupe = ($dupeMap[$dupeKey] ?? 0) > 1;
+                            @endphp
+                            <tr class="hover:bg-slate-50 {{ $isDupe ? 'bg-amber-50' : '' }}">
                                 <td class="px-4 py-2 text-slate-600">
-                                    {{ optional($date)->format('Y-m-d') ?? '—' }}
+                                    {{ optional($date)->format('Y-m-d') }}
+                                    @if($isDupe)
+                                        <span class="ml-1 inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+                                            Duplicate?
+                                        </span>
+                                    @endif
                                 </td>
 
                                 <td class="px-4 py-2">
@@ -127,10 +144,14 @@
                                         {{ $payment->reference ?? '—' }}
                                     </span>
                                 </td>
+
+                                <td class="px-4 py-2 text-slate-500 text-xs max-w-[200px] truncate">
+                                    {{ $payment->comment ?? '' }}
+                                </td>
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="8" class="px-4 py-6 text-center text-slate-400">
+                                <td colspan="9" class="px-4 py-6 text-center text-slate-400">
                                     No payments found.
                                 </td>
                             </tr>
@@ -240,6 +261,13 @@
                            value="{{ old('reference') }}"
                            class="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2"
                            placeholder="e.g. GCash Ref No / Bank Txn ID">
+                </div>
+
+                <div>
+                    <label class="block text-xs font-medium text-slate-700">Comment (optional)</label>
+                    <textarea name="comment" rows="2" maxlength="500"
+                           class="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2"
+                           placeholder="Notes, remarks, or reason...">{{ old('comment') }}</textarea>
                 </div>
 
                 <button class="w-full rounded-md bg-slate-900 text-white py-2 hover:bg-slate-800">
